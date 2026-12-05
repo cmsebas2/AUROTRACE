@@ -5,224 +5,335 @@
 @section('content')
 <div class="w-full space-y-6" x-data="maquilaDashboardApp()">
 
+    @php
+        $currentStatus = strtolower(request('estado', 'todos'));
+        $cutoffDestruccion = \Carbon\Carbon::now()->format('Y-m') . '-31';
+        $hasExtraFilters = !empty(request('buscar')) || !empty(request('maquilador_id')) || !in_array($currentStatus, ['todos', '']);
+    @endphp
+
     <!-- Header y Acciones de Cabecera -->
-    <div class="card-3d p-6 border border-slate-200/80 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div class="card-3d p-5 border border-slate-200/80 bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div class="flex items-center space-x-3">
-            <div class="w-3 h-8 bg-gradient-to-b from-cyan-500 to-aurofarma rounded-full shadow-3d-cyan"></div>
+            <div class="w-2.5 h-9 bg-gradient-to-b from-cyan-500 to-aurofarma rounded-full shadow-3d-cyan flex-shrink-0"></div>
             <div>
-                <h1 class="font-display text-2xl font-black text-slate-800 tracking-tight">Control de Maquilas Externas & Batch Records</h1>
+                <div class="flex items-center gap-2.5">
+                    <h1 class="font-display text-xl sm:text-2xl font-black text-slate-800 tracking-tight">Maquilas Externas & Batch Records</h1>
+                    <span class="px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-mono font-black text-slate-600">
+                        {{ number_format($totalOps ?? 0) }} OPs
+                    </span>
+                </div>
+                <p class="text-xs text-slate-500 mt-0.5">Control de órdenes en maquiladores, entregas, rendimiento BPM y custodia de expedientes.</p>
             </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2.5">
-
+        <div class="flex flex-wrap items-center gap-2">
             <a href="{{ route('maquila.informe_br') }}"
-               class="inline-flex items-center px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-all">
-                <i class="fas fa-chart-pie mr-2"></i>
+               class="inline-flex items-center px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-all">
+                <i class="fas fa-chart-pie mr-1.5"></i>
                 Informe BR
             </a>
 
             <a href="{{ route('maquila.actas_destruccion') }}"
-               class="inline-flex items-center px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-all">
-                <i class="fas fa-file-contract mr-2"></i>
-                Actas Destrucción
+               class="inline-flex items-center px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-all">
+                <i class="fas fa-file-contract mr-1.5"></i>
+                Actas
             </a>
 
             @if(!auth()->user()->hasRole(['calidad', 'CALIDAD']))
             <button type="button"
                     @click="abrirModalDestruccionMasiva()"
-                    :class="selectedOrders.length > 0 ? 'bg-gradient-to-r from-rose-600 to-red-700 text-white shadow-lg hover:from-rose-500 hover:to-red-600' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200'"
-                    class="inline-flex items-center px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all">
-                <i class="fas fa-fire-alt mr-2"></i>
-                <span>Destruir BR</span>
-                <span x-show="selectedOrders.length > 0" class="ml-1.5 px-1.5 py-0.5 rounded-full bg-white/20 text-[10px] font-mono" x-text="selectedOrders.length"></span>
+                    :class="selectedOrders.length > 0 ? 'bg-gradient-to-r from-rose-600 to-red-700 text-white shadow-md hover:from-rose-500 hover:to-red-600' : 'bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200'"
+                    class="inline-flex items-center px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all">
+                <i class="fas fa-fire-alt mr-1.5"></i>
+                <span>Destruir</span>
+                <span x-show="selectedOrders.length > 0" x-cloak class="ml-1.5 px-1.5 py-0.5 rounded-full bg-white/25 text-[10px] font-mono" x-text="selectedOrders.length"></span>
             </button>
-            @endif
 
-            <!-- Botón Nueva OP (Solo para roles con permisos de producción / admin) -->
-            @if(!auth()->user()->hasRole(['calidad', 'CALIDAD']))
-            <a href="{{ route('maquila.create') }}" 
-               class="inline-flex items-center px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r from-cyan-500 via-[#005889] to-[#003B5C] shadow-3d-button hover:shadow-3d-cyan transition-all transform hover:-translate-y-0.5">
-                <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path></svg>
-                Nueva OP Maquila
+            <a href="{{ route('maquila.create') }}"
+               class="inline-flex items-center px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r from-cyan-500 via-[#005889] to-[#003B5C] shadow-3d-button hover:shadow-3d-cyan transition-all transform hover:-translate-y-0.5">
+                <i class="fas fa-plus mr-1.5"></i>
+                Nueva OP
             </a>
             @else
-            <a href="{{ route('calidad.index') }}" 
-               class="inline-flex items-center px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r from-cyan-600 via-teal-600 to-slate-900 shadow-3d-button hover:shadow-cyan-500/40 transition-all transform hover:-translate-y-0.5">
-                <i class="fas fa-shield-alt mr-2 text-sm"></i>
-                Portal de Calidad (QA)
+            <a href="{{ route('calidad.index') }}"
+               class="inline-flex items-center px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r from-cyan-600 via-teal-600 to-slate-900 shadow-3d-button hover:shadow-cyan-500/40 transition-all transform hover:-translate-y-0.5">
+                <i class="fas fa-shield-alt mr-1.5"></i>
+                Portal QA
             </a>
             @endif
         </div>
     </div>
 
     @if (session('success'))
-        <div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 shadow-sm flex items-center space-x-3 animate-fade-in">
+        <div class="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 shadow-sm flex items-center space-x-3 animate-fade-in">
             <div class="p-1 rounded-lg bg-emerald-100 text-emerald-600 flex-shrink-0">
-                <svg class="w-5 h-5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" /></svg>
+                <svg class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" /></svg>
             </div>
             <div class="text-xs font-bold">{{ session('success') }}</div>
         </div>
     @endif
 
     @if (session('error'))
-        <div class="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800 shadow-sm flex items-center space-x-3">
+        <div class="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-800 shadow-sm flex items-center space-x-3">
             <div class="text-xs font-bold">{{ session('error') }}</div>
         </div>
     @endif
 
-    <!-- 4 Tarjetas de Métricas (KPIs) -->
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        
+    <!-- 5 Tarjetas KPI Clicables (Actúan como filtros rápidos) -->
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
         <!-- KPI 1: En Producción -->
-        <div class="card-3d p-5 border border-slate-200/80 bg-white relative overflow-hidden group">
+        <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => $currentStatus === 'produccion' ? 'todos' : 'produccion'])) }}"
+           class="card-3d p-4 rounded-2xl bg-white transition-all group block {{ $currentStatus === 'produccion' ? 'border-2 border-amber-500 ring-2 ring-amber-500/20 shadow-md' : 'border border-slate-200/80 hover:border-amber-300 hover:-translate-y-0.5' }}">
             <div class="flex items-center justify-between">
-                <span class="text-[11px] font-black uppercase tracking-wider text-slate-400">En Producción</span>
-                <div class="w-10 h-10 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center font-black shadow-sm group-hover:scale-110 transition-transform">
-                    <i class="fas fa-industry text-base"></i>
+                <span class="text-[10px] font-black uppercase tracking-wider text-slate-400">En Producción</span>
+                <div class="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <i class="fas fa-industry text-xs"></i>
                 </div>
             </div>
-            <div class="mt-3 flex items-baseline justify-between">
+            <div class="mt-2.5 flex items-baseline justify-between">
                 <span class="font-display text-2xl font-black text-slate-800">{{ number_format($opsEnProduccion ?? 0) }}</span>
-                <span class="text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">En Maquilador</span>
+                <span class="text-[10px] font-bold {{ $currentStatus === 'produccion' ? 'text-amber-700' : 'text-slate-400 group-hover:text-amber-600' }}">
+                    {{ $currentStatus === 'produccion' ? '● Filtrado' : 'En Maquilador' }}
+                </span>
             </div>
-        </div>
+        </a>
 
-        <!-- KPI 2: BR Pendiente Recepción -->
-        <div class="card-3d p-5 border border-slate-200/80 bg-white relative overflow-hidden group">
+        <!-- KPI 2: Llegada BR Pendiente -->
+        <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => $currentStatus === 'br_pendiente' ? 'todos' : 'br_pendiente'])) }}"
+           class="card-3d p-4 rounded-2xl bg-white transition-all group block {{ $currentStatus === 'br_pendiente' ? 'border-2 border-purple-500 ring-2 ring-purple-500/20 shadow-md' : 'border border-slate-200/80 hover:border-purple-300 hover:-translate-y-0.5' }}">
             <div class="flex items-center justify-between">
-                <span class="text-[11px] font-black uppercase tracking-wider text-slate-400">Llegada BR Pendiente</span>
-                <div class="w-10 h-10 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center font-black shadow-sm group-hover:scale-110 transition-transform">
-                    <i class="fas fa-file-import text-base"></i>
+                <span class="text-[10px] font-black uppercase tracking-wider text-slate-400">Llegada BR</span>
+                <div class="w-8 h-8 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <i class="fas fa-file-import text-xs"></i>
                 </div>
             </div>
-            <div class="mt-3 flex items-baseline justify-between">
+            <div class="mt-2.5 flex items-baseline justify-between">
                 <span class="font-display text-2xl font-black text-slate-800">{{ number_format($opsBrPendiente ?? 0) }}</span>
-                <span class="text-[10px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-200">Recepción Física</span>
+                <span class="text-[10px] font-bold {{ $currentStatus === 'br_pendiente' ? 'text-purple-700' : 'text-slate-400 group-hover:text-purple-600' }}">
+                    {{ $currentStatus === 'br_pendiente' ? '● Filtrado' : 'Recepción Física' }}
+                </span>
             </div>
-        </div>
+        </a>
 
-        <!-- KPI 3: En Revisión Calidad -->
-        <div class="card-3d p-5 border border-slate-200/80 bg-white relative overflow-hidden group">
+        <!-- KPI 3: Revisión Calidad -->
+        <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => $currentStatus === 'revision_qa' ? 'todos' : 'revision_qa'])) }}"
+           class="card-3d p-4 rounded-2xl bg-white transition-all group block {{ $currentStatus === 'revision_qa' ? 'border-2 border-cyan-500 ring-2 ring-cyan-500/20 shadow-md' : 'border border-slate-200/80 hover:border-cyan-300 hover:-translate-y-0.5' }}">
             <div class="flex items-center justify-between">
-                <span class="text-[11px] font-black uppercase tracking-wider text-slate-400">Revisión Calidad</span>
-                <div class="w-10 h-10 rounded-2xl bg-cyan-50 text-cyan-600 flex items-center justify-center font-black shadow-sm group-hover:scale-110 transition-transform">
-                    <i class="fas fa-clipboard-check text-base"></i>
+                <span class="text-[10px] font-black uppercase tracking-wider text-slate-400">Revisión QA</span>
+                <div class="w-8 h-8 rounded-xl bg-cyan-50 text-cyan-600 flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <i class="fas fa-clipboard-check text-xs"></i>
                 </div>
             </div>
-            <div class="mt-3 flex items-baseline justify-between">
+            <div class="mt-2.5 flex items-baseline justify-between">
                 <span class="font-display text-2xl font-black text-slate-800">{{ number_format($opsEnRevision ?? 0) }}</span>
-                <span class="text-[10px] font-bold text-cyan-700 bg-cyan-50 px-2 py-0.5 rounded-full border border-cyan-200">Dictamen QA</span>
+                <span class="text-[10px] font-bold {{ $currentStatus === 'revision_qa' ? 'text-cyan-700' : 'text-slate-400 group-hover:text-cyan-600' }}">
+                    {{ $currentStatus === 'revision_qa' ? '● Filtrado' : 'Dictamen DT/QA' }}
+                </span>
             </div>
-        </div>
+        </a>
 
-        <!-- KPI 4: Expedientes Cerrados / Almacenados -->
-        <div class="card-3d p-5 border border-slate-200/80 bg-white relative overflow-hidden group">
+        <!-- KPI 4: BR Cerrados -->
+        <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => $currentStatus === 'cerrado' ? 'todos' : 'cerrado'])) }}"
+           class="card-3d p-4 rounded-2xl bg-white transition-all group block {{ $currentStatus === 'cerrado' ? 'border-2 border-emerald-500 ring-2 ring-emerald-500/20 shadow-md' : 'border border-slate-200/80 hover:border-emerald-300 hover:-translate-y-0.5' }}">
             <div class="flex items-center justify-between">
-                <span class="text-[11px] font-black uppercase tracking-wider text-slate-400">Batch Records Cerrados</span>
-                <div class="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-black shadow-sm group-hover:scale-110 transition-transform">
-                    <i class="fas fa-check-double text-base"></i>
+                <span class="text-[10px] font-black uppercase tracking-wider text-slate-400">BR Cerrados</span>
+                <div class="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <i class="fas fa-check-double text-xs"></i>
                 </div>
             </div>
-            <div class="mt-3 flex items-baseline justify-between">
+            <div class="mt-2.5 flex items-baseline justify-between">
                 <span class="font-display text-2xl font-black text-slate-800">{{ number_format($opsBrCerrado ?? 0) }}</span>
-                <span class="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">En Custodia</span>
+                <span class="text-[10px] font-bold {{ $currentStatus === 'cerrado' ? 'text-emerald-700' : 'text-slate-400 group-hover:text-emerald-600' }}">
+                    {{ $currentStatus === 'cerrado' ? '● Filtrado' : 'En Custodia' }}
+                </span>
             </div>
-        </div>
+        </a>
+
+        <!-- KPI 5: Para Destrucción (ICA) -->
+        <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => $currentStatus === 'para_destruccion' ? 'todos' : 'para_destruccion'])) }}"
+           class="col-span-2 sm:col-span-1 card-3d p-4 rounded-2xl transition-all group block {{ $currentStatus === 'para_destruccion' ? 'bg-amber-50 border-2 border-amber-500 ring-2 ring-amber-500/20 shadow-md' : 'bg-amber-50/40 border border-amber-200/80 hover:border-amber-400 hover:-translate-y-0.5' }}">
+            <div class="flex items-center justify-between">
+                <span class="text-[10px] font-black uppercase tracking-wider text-amber-800">Para Destrucción</span>
+                <div class="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <i class="fas fa-fire-alt text-xs"></i>
+                </div>
+            </div>
+            <div class="mt-2.5 flex items-baseline justify-between">
+                <span class="font-display text-2xl font-black text-amber-800">{{ number_format($opsParaDestruccion ?? 0) }}</span>
+                <span class="text-[10px] font-bold text-amber-700">
+                    {{ $currentStatus === 'para_destruccion' ? '● Filtrado' : 'Retención ICA' }}
+                </span>
+            </div>
+        </a>
     </div>
 
-    <!-- Barra de Búsqueda y Filtros de Estado -->
-    <div class="card-3d p-4 border border-slate-200/80 bg-white flex flex-col md:flex-row md:items-center justify-between gap-4">
-        
-        <!-- Buscador general por texto con respuesta instantánea -->
-        <form method="GET" action="{{ route('maquila.index') }}" class="relative flex-1">
-            <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
-            </div>
-            @if(request('estado'))
-                <input type="hidden" name="estado" value="{{ request('estado') }}">
-            @endif
-            <input type="text" name="buscar" x-model="search" value="{{ request('buscar') }}" 
-                   placeholder="Buscar por Lote, OP, Producto, Presentaciones, Maquilador o Ubicación..." 
-                   class="w-full pl-10 pr-10 py-2 rounded-xl border border-slate-200 focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/10 text-xs font-medium text-slate-800"
-                   onkeydown="if(event.key === 'Enter') this.form.submit()">
-            <button type="submit" class="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-cyan-600" title="Buscar en todo el sistema">
-                <i class="fas fa-search text-xs"></i>
-            </button>
-        </form>
+    <!-- Barra de Búsqueda, Filtro de Maquilador, Estados y Selector de Vista -->
+    <div class="card-3d p-4 border border-slate-200/80 bg-white space-y-3">
+        <div class="flex flex-col md:flex-row md:items-center gap-3">
+            <form method="GET" action="{{ route('maquila.index') }}" class="flex-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                @if(request('estado'))
+                    <input type="hidden" name="estado" value="{{ request('estado') }}">
+                @endif
 
-        <!-- Selector Filtro de Estado -->
-        @php
-            $currentStatus = strtolower(request('estado', 'todos'));
-        @endphp
-        <div class="flex items-center space-x-2 overflow-x-auto pb-1 md:pb-0">
-            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'todos'])) }}" 
-               class="px-3 py-1.5 rounded-xl text-xs transition-all whitespace-nowrap {{ in_array($currentStatus, ['todos', '']) ? 'bg-slate-900 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
+                <!-- Buscador -->
+                <div class="relative flex-1">
+                    <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                        <i class="fas fa-search text-xs"></i>
+                    </div>
+                    <input type="text" name="buscar" x-model="search" value="{{ request('buscar') }}"
+                           placeholder="Buscar Lote, OP, Producto, Presentación o Ubicación..."
+                           class="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/10 text-xs font-medium text-slate-800"
+                           onkeydown="if(event.key === 'Enter') this.form.submit()">
+                </div>
+
+                <!-- Selector Rápido de Maquilador -->
+                <div class="sm:w-56">
+                    <select name="maquilador_id" onchange="this.form.submit()"
+                            class="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-cyan-500 text-xs font-bold text-slate-700 bg-slate-50/70">
+                        <option value="">Todos los Maquiladores</option>
+                        @foreach(($maquiladores ?? collect()) as $maq)
+                            <option value="{{ $maq->id }}" {{ (string)request('maquilador_id') === (string)$maq->id ? 'selected' : '' }}>
+                                {{ $maq->nombre }}
+                            </option>
+                        @endforeach
+                    </select>
+                </div>
+
+                <div class="flex items-center gap-2">
+                    <button type="submit"
+                            class="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-black uppercase tracking-wider hover:bg-[#005889] transition-all">
+                        Buscar
+                    </button>
+                    @if($hasExtraFilters)
+                        <a href="{{ route('maquila.index', ['estado' => 'todos']) }}"
+                           class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-600 text-xs font-bold transition-all"
+                           title="Limpiar filtros">
+                            <i class="fas fa-times"></i>
+                        </a>
+                    @endif
+                </div>
+            </form>
+
+            <!-- Switcher Vista Tabla / Tarjetas -->
+            <div class="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200 self-start md:self-auto flex-shrink-0">
+                <button type="button" @click="setViewMode('tabla')"
+                        :class="viewMode === 'tabla' ? 'bg-white text-slate-900 shadow-sm font-black' : 'text-slate-500 hover:text-slate-700 font-bold'"
+                        class="px-3 py-1.5 rounded-lg text-xs transition-all flex items-center gap-1.5">
+                    <i class="fas fa-table text-[11px]"></i>
+                    <span>Tabla</span>
+                </button>
+                <button type="button" @click="setViewMode('tarjetas')"
+                        :class="viewMode === 'tarjetas' ? 'bg-white text-slate-900 shadow-sm font-black' : 'text-slate-500 hover:text-slate-700 font-bold'"
+                        class="px-3 py-1.5 rounded-lg text-xs transition-all flex items-center gap-1.5">
+                    <i class="fas fa-th-large text-[11px]"></i>
+                    <span>Tarjetas</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Pestañas de Estado -->
+        <div class="flex items-center gap-1.5 overflow-x-auto pt-2 border-t border-slate-100">
+            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'todos'])) }}"
+               class="px-3 py-1.5 rounded-lg text-xs transition-all whitespace-nowrap {{ in_array($currentStatus, ['todos', '']) ? 'bg-slate-900 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
                 Todos
             </a>
-            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'creada'])) }}" 
-               class="px-3 py-1.5 rounded-xl text-xs transition-all whitespace-nowrap {{ $currentStatus === 'creada' ? 'bg-slate-900 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
+            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'creada'])) }}"
+               class="px-3 py-1.5 rounded-lg text-xs transition-all whitespace-nowrap {{ $currentStatus === 'creada' ? 'bg-slate-900 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
                 Creadas
             </a>
-            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'produccion'])) }}" 
-               class="px-3 py-1.5 rounded-xl text-xs transition-all whitespace-nowrap {{ $currentStatus === 'produccion' ? 'bg-[#005889] text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
+            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'produccion'])) }}"
+               class="px-3 py-1.5 rounded-lg text-xs transition-all whitespace-nowrap {{ $currentStatus === 'produccion' ? 'bg-[#005889] text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
                 En Producción
             </a>
-            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'br_pendiente'])) }}" 
-               class="px-3 py-1.5 rounded-xl text-xs transition-all whitespace-nowrap {{ $currentStatus === 'br_pendiente' ? 'bg-purple-600 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
+            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'br_pendiente'])) }}"
+               class="px-3 py-1.5 rounded-lg text-xs transition-all whitespace-nowrap {{ $currentStatus === 'br_pendiente' ? 'bg-purple-600 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
                 Llegada BR
             </a>
-            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'revision_qa'])) }}" 
-               class="px-3 py-1.5 rounded-xl text-xs transition-all whitespace-nowrap {{ $currentStatus === 'revision_qa' ? 'bg-cyan-600 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
+            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'revision_qa'])) }}"
+               class="px-3 py-1.5 rounded-lg text-xs transition-all whitespace-nowrap {{ $currentStatus === 'revision_qa' ? 'bg-cyan-600 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
                 Revisión QA
             </a>
-            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'cerrado'])) }}" 
-               class="px-3 py-1.5 rounded-xl text-xs transition-all whitespace-nowrap {{ $currentStatus === 'cerrado' ? 'bg-emerald-600 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
+            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'cerrado'])) }}"
+               class="px-3 py-1.5 rounded-lg text-xs transition-all whitespace-nowrap {{ $currentStatus === 'cerrado' ? 'bg-emerald-600 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
                 Cerrados
             </a>
-            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'para_destruccion'])) }}" 
-               class="px-3 py-1.5 rounded-xl text-xs transition-all whitespace-nowrap inline-flex items-center space-x-1.5 {{ $currentStatus === 'para_destruccion' ? 'bg-amber-600 text-white font-black shadow-sm' : 'bg-amber-50 text-amber-800 border border-amber-200 font-bold hover:bg-amber-100' }}">
+            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'abierto'])) }}"
+               class="px-3 py-1.5 rounded-lg text-xs transition-all whitespace-nowrap {{ $currentStatus === 'abierto' ? 'bg-red-600 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
+                Abiertos
+            </a>
+            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'para_destruccion'])) }}"
+               class="px-3 py-1.5 rounded-lg text-xs transition-all whitespace-nowrap inline-flex items-center space-x-1.5 {{ $currentStatus === 'para_destruccion' ? 'bg-amber-600 text-white font-black shadow-sm' : 'bg-amber-50 text-amber-800 border border-amber-200 font-bold hover:bg-amber-100' }}">
                 <i class="fas fa-exclamation-triangle text-[10px]"></i>
                 <span>Para Destrucción</span>
                 <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono {{ $currentStatus === 'para_destruccion' ? 'bg-white/25 text-white' : 'bg-amber-200/80 text-amber-900' }}">{{ $opsParaDestruccion ?? 0 }}</span>
             </a>
-            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'destruido'])) }}" 
-               class="px-3 py-1.5 rounded-xl text-xs transition-all whitespace-nowrap {{ $currentStatus === 'destruido' ? 'bg-rose-600 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
+            <a href="{{ route('maquila.index', array_merge(request()->except('estado', 'page'), ['estado' => 'destruido'])) }}"
+               class="px-3 py-1.5 rounded-lg text-xs transition-all whitespace-nowrap {{ $currentStatus === 'destruido' ? 'bg-rose-600 text-white font-black' : 'bg-slate-100 text-slate-600 font-bold hover:bg-slate-200' }}">
                 Destruidos
             </a>
         </div>
     </div>
 
-    <!-- Tabla Maestra de Órdenes de Maquila -->
-    <div class="card-3d overflow-hidden border border-slate-200/80 bg-white">
-        <div class="overflow-x-auto dark-scroll">
-            <table class="w-full min-w-[1100px] divide-y divide-slate-100 text-left">
+    <!-- VISTA 1: TABLA PROFESIONAL LIMPIA Y COMPACTA (7 COLUMNAS - SIN SCROLL HORIZONTAL) -->
+    <div x-show="viewMode === 'tabla'" class="card-3d overflow-hidden border border-slate-200/80 bg-white">
+        <div class="overflow-x-auto">
+            <table class="w-full divide-y divide-slate-100 text-left">
                 <thead>
-                    <tr class="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white text-[10px] font-black uppercase tracking-wider">
-                        <th class="px-3 py-4 text-center w-10">
+                    <tr class="bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider">
+                        <th class="px-3 py-3.5 text-center w-9">
                             <input type="checkbox" @change="toggleAllVisible($event.target.checked)"
                                    class="rounded border-slate-500 text-rose-600 focus:ring-rose-500 cursor-pointer"
-                                   title="Seleccionar todos los lotes visibles para destrucción">
+                                   title="Seleccionar todos los lotes visibles">
                         </th>
-                        <th class="px-5 py-4 text-cyan-300">Lote</th>
-                        <th class="px-5 py-4">Producto</th>
-                        <th class="px-5 py-4">Presentaciones</th>
-                        <th class="px-5 py-4">Maquilador</th>
-                        <th class="px-5 py-4 text-center">Unid. Teóricas</th>
-                        <th class="px-5 py-4 text-center">Unid. Entregadas</th>
-                        <th class="px-5 py-4 text-center">Rendimiento</th>
-                        <th class="px-5 py-4">Estado</th>
-                        <th class="px-5 py-4">Ubicación</th>
-                        <th class="px-5 py-4 text-right min-w-[200px]">Acción Requerida</th>
+                        <th class="px-3 py-3.5 text-cyan-300">Lote / OP</th>
+                        <th class="px-3 py-3.5">Producto & Presentaciones</th>
+                        <th class="px-3 py-3.5">Maquilador</th>
+                        <th class="px-3 py-3.5">Avance & Rendimiento</th>
+                        <th class="px-3 py-3.5">Estado & Ubicación</th>
+                        <th class="px-3 py-3.5 text-right">Acciones</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 bg-white text-xs">
                     @forelse($orders as $op)
-                    <tr x-show="cumpleBusqueda('{{ addslashes($op->lote ?? '') }}', '{{ addslashes($op->op ?? '') }}', '{{ addslashes($op->numero_odm ?? '') }}', '{{ addslashes($op->producto_nombre ?? '') }}', '{{ addslashes($op->forma_farmaceutica ?? '') }}', '{{ addslashes($op->maquilador->nombre ?? '') }}', '{{ addslashes($op->posicion_archivo_fisico ?? '') }}', '{{ addslashes(($op->items ? $op->items->pluck('presentacion')->join(' ') . ' ' . $op->items->pluck('codigo_item')->join(' ') : '')) }}')"
-                        class="hover:bg-cyan-50/30 transition-colors group">
-                        
-                        <!-- 0. Selector para Destrucción -->
-                        <td class="px-3 py-4 text-center">
+                    @php
+                        $teoricoTotal = ($op->items && $op->items->isNotEmpty())
+                            ? (float) $op->items->sum('cantidad_programada')
+                            : (float) ($op->tamano_lote ?? 0);
+                        $entregadoTotal = (float) ($op->total_recibido ?? 0);
+                        $pctEntrega = $teoricoTotal > 0 ? min(100, round(($entregadoTotal / $teoricoTotal) * 100, 1)) : 0;
+
+                        $rendValor = !is_null($op->rendimiento_real)
+                            ? (float) $op->rendimiento_real
+                            : ($op->rendimiento_calculado > 0 ? (float) $op->rendimiento_calculado : null);
+                        $rendConfirmado = !is_null($op->rendimiento_real);
+                        $rendClass = is_null($rendValor)
+                            ? 'text-slate-400'
+                            : (($rendValor >= 90 && $rendValor <= 110) ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : 'text-amber-700 bg-amber-50 border-amber-200');
+
+                        $ubicacionCorta = null;
+                        if ($op->posicion_archivo_fisico) {
+                            $ubicacionCorta = trim(preg_replace('/\s+/', ' ', preg_replace(
+                                ['/RACK\s*/i', '/NIVEL\s*0?/i', '/ARCHIVADOR\s*#?/i', '/SLOT\s*/i', '/\s*·\s*/'],
+                                ['R ', 'N ', 'A ', 'S ', ' '],
+                                $op->posicion_archivo_fisico
+                            )));
+                        }
+
+                        $aptoDest = $op->estado !== 'BR DESTRUIDO' && !empty($op->fecha_destruccion_br) && $op->fecha_destruccion_br <= $cutoffDestruccion;
+                        $searchBlob = mb_strtolower(
+                            ($op->lote ?? '') . ' ' . ($op->op ?? '') . ' ' . ($op->numero_odm ?? '') . ' ' .
+                            ($op->producto_nombre ?? '') . ' ' . ($op->forma_farmaceutica ?? '') . ' ' .
+                            ($op->maquilador->nombre ?? '') . ' ' . ($op->posicion_archivo_fisico ?? '') . ' ' .
+                            ($op->items ? $op->items->pluck('presentacion')->join(' ') . ' ' . $op->items->pluck('codigo_item')->join(' ') : ''),
+                            'UTF-8'
+                        );
+                    @endphp
+                    <tr data-search="{{ $searchBlob }}"
+                        x-show="!search.trim() || ($el.dataset.search || '').includes(search.trim().toLowerCase())"
+                        class="hover:bg-slate-50/90 transition-colors {{ $aptoDest ? 'bg-amber-50/25' : '' }}">
+
+                        <!-- 1. Selector -->
+                        <td class="px-3 py-3 text-center align-middle">
                             @if($op->estado !== 'BR DESTRUIDO')
                                 <input type="checkbox"
                                        class="br-destroy-checkbox rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
@@ -234,242 +345,204 @@
                                        :checked="isOrderSelected({{ $op->id }})"
                                        @change="toggleOrderSelection({ id: {{ $op->id }}, lote: '{{ addslashes($op->lote ?? '') }}', op: '{{ addslashes($op->op ?? '') }}', producto: '{{ addslashes($op->producto_nombre ?? '') }}', ubicacion: '{{ addslashes($op->posicion_archivo_fisico ?? 'Sin ubicación física') }}' })">
                             @else
-                                <span class="text-rose-400" title="Batch Record ya destruido"><i class="fas fa-ban text-[11px]"></i></span>
+                                <span class="text-rose-300" title="Batch Record ya destruido"><i class="fas fa-ban text-[11px]"></i></span>
                             @endif
                         </td>
 
-                        <!-- 1. Lote -->
-                        <td class="px-5 py-4 whitespace-nowrap">
-                            <span class="font-mono font-black text-cyan-900 bg-cyan-50 px-2.5 py-1 rounded-lg border border-cyan-200 text-xs inline-block shadow-sm">
+                        <!-- 2. Lote / OP -->
+                        <td class="px-3 py-3 whitespace-nowrap align-middle">
+                            <a href="{{ route('maquila.show', $op->id) }}"
+                               class="font-mono font-black text-cyan-900 bg-cyan-50 hover:bg-cyan-100 px-2 py-0.5 rounded-md border border-cyan-200/80 text-xs inline-block transition-colors">
                                 {{ $op->lote }}
-                            </span>
+                            </a>
+                            <div class="mt-1 flex items-center gap-1.5 text-[10px] font-mono text-slate-500">
+                                <span>OP {{ $op->op ?: '—' }}</span>
+                                @if($op->fecha_vencimiento)
+                                    <span class="text-slate-300">·</span>
+                                    <span title="Fecha de Vencimiento">V: {{ $op->fecha_vencimiento }}</span>
+                                @endif
+                            </div>
+                            @if($aptoDest)
+                                <span class="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-black uppercase" title="Cumple retención ICA ({{ $op->fecha_destruccion_br }})">
+                                    <i class="fas fa-fire-alt mr-1"></i> Destrucción ICA
+                                </span>
+                            @endif
                         </td>
 
-                        <!-- 2. Producto -->
-                        <td class="px-5 py-4">
-                            <div class="font-bold text-slate-900 leading-snug">{{ $op->producto_nombre }}</div>
-                        </td>
-
-                        <!-- 3. Presentaciones -->
-                        <td class="px-5 py-4">
+                        <!-- 3. Producto & Presentaciones -->
+                        <td class="px-3 py-3 align-middle max-w-[260px]">
+                            <div class="font-bold text-slate-900 leading-snug truncate" title="{{ $op->producto_nombre }}">
+                                {{ $op->producto_nombre }}
+                            </div>
+                            @if($op->forma_farmaceutica)
+                                <div class="text-[10px] text-slate-400 font-semibold uppercase tracking-wide mt-0.5">
+                                    {{ $op->forma_farmaceutica }}
+                                </div>
+                            @endif
                             @if($op->items && $op->items->isNotEmpty())
-                                <div class="flex flex-wrap gap-1.5 max-w-xs">
-                                    @foreach($op->items as $item)
-                                        <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-cyan-50 text-cyan-800 border border-cyan-200/80 shadow-2xs">
+                                <div class="flex flex-wrap gap-1 mt-1">
+                                    @foreach($op->items->take(2) as $item)
+                                        <span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200/80">
                                             {{ $item->presentacion ?? $item->codigo_item }}
                                         </span>
                                     @endforeach
+                                    @if($op->items->count() > 2)
+                                        <span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-50 text-cyan-800 border border-cyan-200"
+                                              title="{{ $op->items->pluck('presentacion')->filter()->join(' · ') }}">
+                                            +{{ $op->items->count() - 2 }}
+                                        </span>
+                                    @endif
                                 </div>
-                            @else
-                                <span class="text-[11px] text-slate-400 font-medium italic">Sin presentaciones</span>
                             @endif
                         </td>
 
                         <!-- 4. Maquilador -->
-                        <td class="px-5 py-4 whitespace-nowrap">
-                            <span class="font-bold text-slate-800 text-xs">{{ $op->maquilador->nombre ?? 'Sin Maquilador' }}</span>
+                        <td class="px-3 py-3 align-middle max-w-[165px]">
+                            <div class="font-bold text-slate-700 text-xs truncate" title="{{ $op->maquilador->nombre ?? 'Sin Maquilador' }}">
+                                {{ $op->maquilador->nombre ?? 'Sin Maquilador' }}
+                            </div>
                         </td>
 
-                        <!-- 5. Unidades Teóricas -->
-                        <td class="px-5 py-4 text-center whitespace-nowrap">
-                            @if($op->items && $op->items->isNotEmpty())
-                                <div class="flex flex-col items-center space-y-1">
-                                    @foreach($op->items as $item)
-                                        <div class="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-xs font-mono font-black text-slate-800 shadow-2xs">
-                                            <span>{{ number_format($item->cantidad_programada ?? 0) }}</span>
-                                        </div>
-                                    @endforeach
-                                </div>
-                            @else
-                                <div class="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-xs font-mono font-black text-slate-800 shadow-2xs">
-                                    <span>{{ number_format($op->tamano_lote ?? 0) }}</span>
-                                </div>
-                            @endif
-                        </td>
-
-                        <!-- 6. Unidades Entregadas -->
-                        <td class="px-5 py-4 text-center whitespace-nowrap">
-                            @if($op->items && $op->items->isNotEmpty())
-                                <div class="flex flex-col items-center space-y-1">
-                                    @foreach($op->items as $item)
-                                        @php
-                                            $recibidoItem = $item->cantidad_recibida_total ?? 0;
-                                            $teoricoItem = $item->cantidad_programada ?? 0;
-                                            $badgeEntregadoClass = ($recibidoItem >= $teoricoItem && $teoricoItem > 0)
-                                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                                : ($recibidoItem > 0 ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-slate-50 text-slate-400 border-slate-200');
-                                        @endphp
-                                        <div class="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-md border text-xs font-mono font-black {{ $badgeEntregadoClass }} shadow-2xs">
-                                            <span>{{ number_format($recibidoItem) }}</span>
-                                        </div>
-                                    @endforeach
-                                </div>
-                            @else
-                                @php
-                                    $recibidoTotal = $op->total_recibido ?? 0;
-                                    $teoricoTotal = $op->tamano_lote ?? 0;
-                                    $badgeEntregadoClass = ($recibidoTotal >= $teoricoTotal && $teoricoTotal > 0)
-                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                        : ($recibidoTotal > 0 ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-slate-50 text-slate-400 border-slate-200');
-                                @endphp
-                                <div class="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-md border text-xs font-mono font-black {{ $badgeEntregadoClass }} shadow-2xs">
-                                    <span>{{ number_format($recibidoTotal) }}</span>
-                                </div>
-                            @endif
-                        </td>
-
-                        <!-- 7. Rendimiento -->
-                        <td class="px-5 py-4 text-center whitespace-nowrap">
-                            @if(!is_null($op->rendimiento_real))
-                                <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-mono font-black {{ $op->rendimiento_real >= 95 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200' }}" title="Rendimiento Final Confirmado">
-                                    <i class="fas fa-check-circle text-[10px] mr-1 text-emerald-600"></i>
-                                    {{ number_format($op->rendimiento_real, 1) }}%
+                        <!-- 5. Avance & Rendimiento (Unificado y visual) -->
+                        <td class="px-3 py-3 align-middle min-w-[155px]">
+                            <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
+                                <span class="text-slate-600" title="Entregadas / Teóricas">
+                                    <strong class="text-slate-900">{{ number_format($entregadoTotal) }}</strong>
+                                    <span class="text-slate-400">/ {{ number_format($teoricoTotal) }}</span>
                                 </span>
-                            @elseif($op->rendimiento_calculado > 0)
-                                <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-mono font-black {{ $op->rendimiento_calculado >= 95 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-cyan-50 text-cyan-800 border border-cyan-200' }}" title="Rendimiento Parcial / Avance Acumulado ({{ number_format($op->total_recibido) }} un. recibidas)">
-                                    <i class="fas fa-sync-alt text-[9px] mr-1 text-cyan-600"></i>
-                                    {{ number_format($op->rendimiento_calculado, 1) }}%
-                                </span>
-                            @else
-                                <span class="text-[11px] text-slate-400 font-medium italic">—</span>
-                            @endif
-                        </td>
-
-                        <!-- 8. Estado -->
-                        <td class="px-5 py-4 whitespace-nowrap">
-                            <span class="px-3 py-1 rounded-xl text-[10px] font-black uppercase tracking-wider border {{ $op->estado_badge_class }} inline-flex items-center">
-                                @if($op->estado_label === 'OP CREADA')
-                                    <span class="w-1.5 h-1.5 rounded-full bg-slate-400 mr-1.5"></span>
-                                @elseif($op->estado_label === 'OP EN PRODUCCION' || $op->estado_label === 'RECEPCIÓN PARCIAL')
-                                    <span class="w-2 h-2 rounded-full bg-amber-400 animate-ping mr-1.5"></span>
-                                @elseif($op->estado_label === 'BR CERRADO')
-                                    <i class="fas fa-check-circle text-emerald-600 mr-1.5"></i>
+                                @if(!is_null($rendValor))
+                                    <span class="px-1.5 py-0.5 rounded-md border text-[10px] font-black {{ $rendClass }}"
+                                          title="{{ $rendConfirmado ? 'Rendimiento final confirmado' : 'Rendimiento parcial calculado' }}">
+                                        {{ number_format($rendValor, 1) }}%
+                                    </span>
                                 @else
-                                    <span class="w-2 h-2 rounded-full bg-cyan-400 animate-pulse mr-1.5"></span>
+                                    <span class="text-[10px] text-slate-300">—</span>
+                                @endif
+                            </div>
+                            <div class="w-full bg-slate-100 rounded-full h-1.5 mt-1.5 overflow-hidden">
+                                <div class="h-1.5 rounded-full transition-all {{ $pctEntrega >= 95 ? 'bg-emerald-500' : ($pctEntrega > 0 ? 'bg-cyan-500' : 'bg-slate-200') }}"
+                                     style="width: {{ $pctEntrega }}%"></div>
+                            </div>
+                        </td>
+
+                        <!-- 6. Estado & Ubicación -->
+                        <td class="px-3 py-3 align-middle whitespace-nowrap">
+                            <span class="px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-wide border {{ $op->estado_badge_class }} inline-flex items-center">
+                                @if($op->estado_label === 'BR CERRADO')
+                                    <i class="fas fa-check-circle text-emerald-600 mr-1 text-[9px]"></i>
+                                @elseif($op->estado_label === 'OP EN PRODUCCION' || $op->estado_label === 'RECEPCIÓN PARCIAL')
+                                    <span class="w-1.5 h-1.5 rounded-full bg-amber-500 mr-1.5"></span>
+                                @elseif($op->estado_label === 'BR DESTRUIDO')
+                                    <i class="fas fa-fire-alt text-rose-500 mr-1 text-[9px]"></i>
+                                @else
+                                    <span class="w-1.5 h-1.5 rounded-full bg-current opacity-60 mr-1.5"></span>
                                 @endif
                                 {{ $op->estado_label }}
                             </span>
+                            <div class="mt-1 font-mono text-[10px]">
+                                @if($op->estado === 'BR DESTRUIDO')
+                                    <span class="text-rose-600 font-bold">
+                                        <i class="fas fa-archive mr-1"></i>Retirado ({{ $op->acta_destruccion_numero ?? 'Destruido' }})
+                                    </span>
+                                @elseif($ubicacionCorta)
+                                    <span class="text-cyan-800 font-bold" title="{{ $op->posicion_archivo_fisico }}">
+                                        <i class="fas fa-map-marker-alt text-cyan-500 mr-1"></i>{{ $ubicacionCorta }}
+                                    </span>
+                                @else
+                                    <span class="text-slate-400 italic">Sin ubicación 3D</span>
+                                @endif
+                            </div>
                         </td>
 
-                        <!-- 9. Ubicación -->
-                        <td class="px-5 py-4 whitespace-nowrap">
-                            @if($op->estado === 'BR DESTRUIDO')
-                                <span class="font-mono text-[11px] font-bold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-lg border border-rose-200 inline-block">
-                                    Retirado ({{ $op->acta_destruccion_numero ?? 'Destruido' }})
-                                </span>
-                            @elseif($op->posicion_archivo_fisico)
-                                @php
-                                    $ubicacionCorta = preg_replace(
-                                        ['/RACK\s*/i', '/NIVEL\s*0?/i', '/ARCHIVADOR\s*#?/i', '/SLOT\s*/i', '/\s*·\s*/'],
-                                        ['R ', 'N ', 'A ', 'S ', ' '],
-                                        $op->posicion_archivo_fisico
-                                    );
-                                    $ubicacionCorta = trim(preg_replace('/\s+/', ' ', $ubicacionCorta));
-                                @endphp
-                                <span class="font-mono text-xs font-bold text-cyan-800 bg-cyan-50 px-2.5 py-1 rounded-lg border border-cyan-200 inline-block shadow-sm">
-                                    {{ $ubicacionCorta }}
-                                </span>
-                            @else
-                                <span class="text-[11px] text-slate-400 font-medium italic">Sin ubicar</span>
-                            @endif
-                        </td>
-
-                        <!-- 10. Acción Requerida -->
-                        <td class="px-5 py-4 text-right">
-                            <div class="flex items-center justify-end space-x-1.5">
-
+                        <!-- 7. Acciones Compactas en 1 Sola Línea -->
+                        <td class="px-3 py-3 text-right align-middle whitespace-nowrap">
+                            <div class="inline-flex items-center justify-end gap-1">
                                 @if(!auth()->user()->hasRole(['calidad', 'CALIDAD']))
-                                    <!-- Caso 1: OP CREADA -> Enviar a Maquilador -->
                                     @if($op->estado === 'OP CREADA' || $op->estado === 'borrador')
-                                        <button @click="abrirModalEnviar({{ $op->id }}, '{{ $op->op }}')" 
-                                                class="px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r from-amber-500 to-amber-600 shadow-3d-button hover:shadow-amber-500/40 transition-all flex items-center space-x-1">
-                                            <i class="fas fa-paper-plane text-xs"></i>
+                                        <button @click="abrirModalEnviar({{ $op->id }}, '{{ $op->op }}')"
+                                                class="px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase text-white bg-amber-500 hover:bg-amber-600 transition-all inline-flex items-center gap-1 shadow-sm"
+                                                title="Enviar OP a Maquilador">
+                                            <i class="fas fa-paper-plane text-[10px]"></i>
                                             <span>Enviar</span>
                                         </button>
-
-                                    <!-- Caso 2: OP EN PRODUCCIÓN o RECEPCIÓN PARCIAL -> Ingresar Producto -->
                                     @elseif(in_array($op->estado, ['OP EN PRODUCCION', 'enviada_a_maquila', 'en_proceso', 'entrega_parcial']))
-                                        <a href="{{ route('maquila.recepcion', $op->id) }}" 
-                                           class="px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r from-[#005889] to-[#06B6D4] shadow-3d-button hover:shadow-3d-cyan transition-all flex items-center space-x-1">
-                                            <i class="fas fa-truck-loading text-xs"></i>
-                                            <span>Ingresar Producto</span>
+                                        <a href="{{ route('maquila.recepcion', $op->id) }}"
+                                           class="px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase text-white bg-[#005889] hover:bg-cyan-600 transition-all inline-flex items-center gap-1 shadow-sm"
+                                           title="Ingresar Producto Recibido">
+                                            <i class="fas fa-truck-loading text-[10px]"></i>
+                                            <span>Recibir</span>
                                         </a>
-
-                                    <!-- Caso 3: OP TERMINADA - BR PENDIENTE -> Registrar Llegada BR -->
                                     @elseif($op->estado === 'OP TERMINADA - BR PENDIENTE' || $op->estado === 'completada_pendiente_liquidacion')
-                                        <a href="{{ route('maquila.llegada_br_form', $op->id) }}" 
-                                           class="px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r from-purple-600 to-indigo-600 shadow-3d-button hover:shadow-purple-500/40 transition-all flex items-center space-x-1">
-                                            <i class="fas fa-file-medical text-xs"></i>
+                                        <a href="{{ route('maquila.llegada_br_form', $op->id) }}"
+                                           class="px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase text-white bg-purple-600 hover:bg-purple-700 transition-all inline-flex items-center gap-1 shadow-sm"
+                                           title="Registrar Llegada Física del Batch Record">
+                                            <i class="fas fa-file-medical text-[10px]"></i>
                                             <span>Llegada BR</span>
                                         </a>
-
-                                    <!-- Caso 4: BR REVISION DT -> Revisión DT y Producción -->
                                     @elseif($op->estado === 'BR REVISION DT')
-                                        <button @click="abrirModalRevisionDt({{ $op->id }}, '{{ $op->op }}')" 
-                                                class="px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r from-indigo-600 to-blue-700 shadow-3d-button hover:shadow-indigo-500/40 transition-all flex items-center space-x-1">
-                                            <i class="fas fa-user-check text-xs"></i>
-                                            <span>Revisión DT</span>
+                                        <button @click="abrirModalRevisionDt({{ $op->id }}, '{{ $op->op }}')"
+                                                class="px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase text-white bg-indigo-600 hover:bg-indigo-700 transition-all inline-flex items-center gap-1 shadow-sm"
+                                                title="Revisión Dirección Técnica">
+                                            <i class="fas fa-user-check text-[10px]"></i>
+                                            <span>Rev. DT</span>
                                         </button>
                                     @endif
                                 @endif
 
-                                <!-- Caso 5: BR REVISION CALIDAD -> Revisión Calidad (QA) -->
                                 @if($op->estado === 'BR REVISION CALIDAD')
-                                    <button @click="abrirModalRevisionQa({{ $op->id }}, '{{ $op->op }}')" 
-                                            class="px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r from-cyan-600 to-teal-600 shadow-3d-button hover:shadow-cyan-500/40 transition-all flex items-center space-x-1 animate-pulse">
-                                        <i class="fas fa-shield-alt text-xs"></i>
-                                        <span>Dictamen QA</span>
+                                    <button @click="abrirModalRevisionQa({{ $op->id }}, '{{ $op->op }}')"
+                                            class="px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase text-white bg-cyan-600 hover:bg-cyan-700 transition-all inline-flex items-center gap-1 shadow-sm"
+                                            title="Emitir Dictamen de Calidad (QA)">
+                                        <i class="fas fa-shield-alt text-[10px]"></i>
+                                        <span>QA</span>
                                     </button>
                                 @endif
 
                                 @if($op->estado === 'BR DESTRUIDO' && $op->acta_destruccion_id)
                                     <a href="{{ route('maquila.acta_destruccion.show', $op->acta_destruccion_id) }}"
-                                       class="px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-all flex items-center space-x-1">
-                                        <i class="fas fa-file-contract text-xs"></i>
-                                        <span>Ver Acta</span>
+                                       class="w-7 h-7 rounded-lg text-rose-700 bg-rose-50 hover:bg-rose-600 hover:text-white border border-rose-200 inline-flex items-center justify-center transition-all"
+                                       title="Ver Acta de Destrucción">
+                                        <i class="fas fa-file-contract text-[11px]"></i>
                                     </a>
                                 @endif
 
-                                <!-- Botón Detalle / Radar (Siempre disponible) -->
-                                <a href="{{ route('maquila.show', $op->id) }}" 
-                                   class="px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 transition-all flex items-center space-x-1">
-                                    <span>Radar 360°</span>
-                                    <i class="fas fa-chevron-right text-[10px]"></i>
+                                <!-- Radar 360° -->
+                                <a href="{{ route('maquila.show', $op->id) }}"
+                                   class="w-7 h-7 rounded-lg text-slate-700 bg-slate-100 hover:bg-slate-900 hover:text-white border border-slate-200 inline-flex items-center justify-center transition-all"
+                                   title="Ver Radar 360° del Lote">
+                                    <i class="fas fa-eye text-[11px]"></i>
                                 </a>
 
                                 @if(!auth()->user()->hasRole(['calidad', 'CALIDAD']))
-                                    @if($op->estado !== 'BR DESTRUIDO')
-                                        <button type="button"
-                                                @click="abrirModalDestruccionIndividual({ id: {{ $op->id }}, lote: '{{ addslashes($op->lote ?? '') }}', op: '{{ addslashes($op->op ?? '') }}', producto: '{{ addslashes($op->producto_nombre ?? '') }}', ubicacion: '{{ addslashes($op->posicion_archivo_fisico ?? 'Sin ubicación física') }}' })"
-                                                class="p-2 text-rose-600 hover:text-white hover:bg-rose-600 rounded-xl transition-all border border-rose-200 hover:border-rose-600 shadow-sm flex items-center"
-                                                title="Mandar a Destruir Batch Record y Liberar Ubicación Física">
-                                            <i class="fas fa-fire-alt text-xs"></i>
-                                        </button>
-                                    @endif
-
-                                    <!-- Botón Registrar Llegada BR si aún no se ha archivado -->
-                                    @if(empty($op->fecha_llegada_br) && !in_array($op->estado, ['OP TERMINADA - BR PENDIENTE', 'completada_pendiente_liquidacion']))
-                                        <a href="{{ route('maquila.llegada_br_form', $op->id) }}" 
-                                           class="p-2 text-purple-600 hover:text-purple-800 hover:bg-purple-100 rounded-xl transition-all border border-purple-200 hover:border-purple-300 shadow-sm flex items-center" 
-                                           title="Registrar Llegada del Batch Record & Asignar Posición Física">
-                                            <i class="fas fa-file-medical text-xs"></i>
+                                    @if(empty($op->fecha_llegada_br) && !in_array($op->estado, ['OP TERMINADA - BR PENDIENTE', 'completada_pendiente_liquidacion', 'BR DESTRUIDO']))
+                                        <a href="{{ route('maquila.llegada_br_form', $op->id) }}"
+                                           class="w-7 h-7 rounded-lg text-purple-600 bg-purple-50 hover:bg-purple-600 hover:text-white border border-purple-200 inline-flex items-center justify-center transition-all"
+                                           title="Registrar Llegada del BR y Ubicación 3D">
+                                            <i class="fas fa-file-medical text-[11px]"></i>
                                         </a>
                                     @endif
 
-                                    <!-- Botón Editar Expediente -->
-                                    <a href="{{ route('maquila.edit', $op->id) }}" 
-                                       class="p-2 text-slate-600 hover:text-cyan-700 hover:bg-cyan-100/70 rounded-xl transition-all border border-slate-200 hover:border-cyan-300 shadow-sm flex items-center space-x-1" 
-                                       title="Editar Expediente Completo (Todas las variables)">
-                                        <i class="fas fa-edit text-xs"></i>
+                                    @if($op->estado !== 'BR DESTRUIDO')
+                                        <button type="button"
+                                                @click="abrirModalDestruccionIndividual({ id: {{ $op->id }}, lote: '{{ addslashes($op->lote ?? '') }}', op: '{{ addslashes($op->op ?? '') }}', producto: '{{ addslashes($op->producto_nombre ?? '') }}', ubicacion: '{{ addslashes($op->posicion_archivo_fisico ?? 'Sin ubicación física') }}' })"
+                                                class="w-7 h-7 rounded-lg text-rose-600 bg-rose-50 hover:bg-rose-600 hover:text-white border border-rose-200 inline-flex items-center justify-center transition-all"
+                                                title="Destruir Batch Record y Liberar Ubicación">
+                                            <i class="fas fa-fire-alt text-[11px]"></i>
+                                        </button>
+                                    @endif
+
+                                    <a href="{{ route('maquila.edit', $op->id) }}"
+                                       class="w-7 h-7 rounded-lg text-slate-600 bg-white hover:bg-cyan-600 hover:text-white border border-slate-200 inline-flex items-center justify-center transition-all"
+                                       title="Editar Expediente">
+                                        <i class="fas fa-pen text-[10px]"></i>
                                     </a>
 
                                     @if(auth()->user()->isAdmin() || auth()->user()->hasRole(['admin', 'ADMIN', 'Administrador']))
-                                        <!-- Botón Eliminar Expediente (Solo Admin) -->
-                                        <button type="button" 
-                                                @click="confirmarEliminar({{ $op->id }}, '{{ addslashes($op->op ?? '') }}', '{{ addslashes($op->lote ?? '') }}')" 
-                                                class="p-2 text-red-600 hover:text-white hover:bg-red-600 rounded-xl transition-all border border-red-200 hover:border-red-600 shadow-sm flex items-center" 
-                                                title="Eliminar Orden de Producción (Solo Admin)">
-                                            <i class="fas fa-trash-alt text-xs"></i>
+                                        <button type="button"
+                                                @click="confirmarEliminar({{ $op->id }}, '{{ addslashes($op->op ?? '') }}', '{{ addslashes($op->lote ?? '') }}')"
+                                                class="w-7 h-7 rounded-lg text-red-600 bg-red-50 hover:bg-red-600 hover:text-white border border-red-200 inline-flex items-center justify-center transition-all"
+                                                title="Eliminar Orden (Solo Admin)">
+                                            <i class="fas fa-trash-alt text-[10px]"></i>
                                         </button>
                                     @endif
                                 @endif
@@ -478,15 +551,15 @@
                     </tr>
                     @empty
                     <tr>
-                        <td colspan="11" class="px-6 py-16 text-center text-slate-400">
+                        <td colspan="7" class="px-6 py-16 text-center text-slate-400">
                             <div class="flex flex-col items-center justify-center">
                                 <div class="w-14 h-14 bg-slate-100 rounded-2xl flex items-center justify-center text-slate-300 mb-3">
                                     <i class="fas fa-folder-open text-2xl"></i>
                                 </div>
                                 <h4 class="font-display font-bold text-slate-700 text-sm">No se encontraron órdenes de maquila</h4>
-                                <p class="text-xs text-slate-400 mt-1">Cree una nueva orden de producción para iniciar el ciclo.</p>
+                                <p class="text-xs text-slate-400 mt-1">Ajusta los filtros o crea una nueva orden de producción.</p>
                                 <a href="{{ route('maquila.create') }}" class="mt-4 text-xs font-black text-cyan-600 hover:underline uppercase tracking-wider">
-                                    + Crear primera OP Maquila
+                                    + Crear nueva OP Maquila
                                 </a>
                             </div>
                         </td>
@@ -495,18 +568,201 @@
                 </tbody>
             </table>
         </div>
+    </div>
 
-        @if($orders instanceof \Illuminate\Pagination\LengthAwarePaginator && $orders->hasPages())
-            <div class="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
-                <div class="text-xs font-bold text-slate-600">
-                    Mostrando del <span class="font-mono text-cyan-700 font-black">{{ $orders->firstItem() }}</span> al <span class="font-mono text-cyan-700 font-black">{{ $orders->lastItem() }}</span> de <span class="font-mono font-black text-slate-900">{{ $orders->total() }}</span> órdenes
+    <!-- VISTA 2: TARJETAS VISUALES (MODO ALTERNATIVO) -->
+    <div x-show="viewMode === 'tarjetas'" x-cloak class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        @forelse($orders as $op)
+        @php
+            $teoricoTotal = ($op->items && $op->items->isNotEmpty())
+                ? (float) $op->items->sum('cantidad_programada')
+                : (float) ($op->tamano_lote ?? 0);
+            $entregadoTotal = (float) ($op->total_recibido ?? 0);
+            $pctEntrega = $teoricoTotal > 0 ? min(100, round(($entregadoTotal / $teoricoTotal) * 100, 1)) : 0;
+            $rendValor = !is_null($op->rendimiento_real)
+                ? (float) $op->rendimiento_real
+                : ($op->rendimiento_calculado > 0 ? (float) $op->rendimiento_calculado : null);
+            $ubicacionCorta = $op->posicion_archivo_fisico
+                ? trim(preg_replace('/\s+/', ' ', preg_replace(['/RACK\s*/i', '/NIVEL\s*0?/i', '/ARCHIVADOR\s*#?/i', '/SLOT\s*/i', '/\s*·\s*/'], ['R ', 'N ', 'A ', 'S ', ' '], $op->posicion_archivo_fisico)))
+                : null;
+            $aptoDest = $op->estado !== 'BR DESTRUIDO' && !empty($op->fecha_destruccion_br) && $op->fecha_destruccion_br <= $cutoffDestruccion;
+            $searchBlob = mb_strtolower(
+                ($op->lote ?? '') . ' ' . ($op->op ?? '') . ' ' . ($op->numero_odm ?? '') . ' ' .
+                ($op->producto_nombre ?? '') . ' ' . ($op->forma_farmaceutica ?? '') . ' ' .
+                ($op->maquilador->nombre ?? '') . ' ' . ($op->posicion_archivo_fisico ?? '') . ' ' .
+                ($op->items ? $op->items->pluck('presentacion')->join(' ') . ' ' . $op->items->pluck('codigo_item')->join(' ') : ''),
+                'UTF-8'
+            );
+        @endphp
+        <div data-search="{{ $searchBlob }}"
+             x-show="!search.trim() || ($el.dataset.search || '').includes(search.trim().toLowerCase())"
+             class="card-3d bg-white rounded-2xl border {{ $aptoDest ? 'border-amber-300 bg-amber-50/20' : 'border-slate-200/90' }} p-4 flex flex-col justify-between gap-3 hover:shadow-md transition-all">
+
+            <!-- Cabecera Tarjeta -->
+            <div class="flex items-start justify-between gap-2">
+                <div class="flex items-center gap-2">
+                    @if($op->estado !== 'BR DESTRUIDO')
+                        <input type="checkbox"
+                               class="br-destroy-checkbox-card rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                               :checked="isOrderSelected({{ $op->id }})"
+                               @change="toggleOrderSelection({ id: {{ $op->id }}, lote: '{{ addslashes($op->lote ?? '') }}', op: '{{ addslashes($op->op ?? '') }}', producto: '{{ addslashes($op->producto_nombre ?? '') }}', ubicacion: '{{ addslashes($op->posicion_archivo_fisico ?? 'Sin ubicación física') }}' })">
+                    @endif
+                    <div>
+                        <a href="{{ route('maquila.show', $op->id) }}"
+                           class="font-mono font-black text-cyan-900 bg-cyan-50 px-2 py-0.5 rounded-md border border-cyan-200 text-xs inline-block">
+                            {{ $op->lote }}
+                        </a>
+                        <span class="ml-1.5 font-mono text-[10px] text-slate-400">OP {{ $op->op ?: '—' }}</span>
+                    </div>
                 </div>
+                <span class="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase border {{ $op->estado_badge_class }}">
+                    {{ $op->estado_label }}
+                </span>
+            </div>
+
+            <!-- Cuerpo Tarjeta -->
+            <div class="space-y-2.5">
                 <div>
-                    {{ $orders->links() }}
+                    <h3 class="font-bold text-slate-900 text-sm leading-snug">{{ $op->producto_nombre }}</h3>
+                    <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
+                        <span class="font-semibold text-slate-700"><i class="fas fa-industry text-slate-400 mr-1"></i>{{ $op->maquilador->nombre ?? 'Sin Maquilador' }}</span>
+                        @if($op->forma_farmaceutica)
+                            <span class="text-slate-300">·</span>
+                            <span>{{ $op->forma_farmaceutica }}</span>
+                        @endif
+                    </div>
+                </div>
+
+                @if($op->items && $op->items->isNotEmpty())
+                    <div class="flex flex-wrap gap-1">
+                        @foreach($op->items->take(3) as $item)
+                            <span class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700">
+                                {{ $item->presentacion ?? $item->codigo_item }}
+                            </span>
+                        @endforeach
+                        @if($op->items->count() > 3)
+                            <span class="px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-800 text-[10px] font-bold">+{{ $op->items->count() - 3 }}</span>
+                        @endif
+                    </div>
+                @endif
+
+                <!-- Progreso Entregas + Rendimiento -->
+                <div class="bg-slate-50 rounded-xl p-2.5 border border-slate-100">
+                    <div class="flex items-center justify-between text-[11px] font-mono">
+                        <span class="text-slate-500">Entregadas: <strong class="text-slate-900">{{ number_format($entregadoTotal) }}</strong> / {{ number_format($teoricoTotal) }}</span>
+                        <span class="font-black {{ !is_null($rendValor) && $rendValor >= 90 && $rendValor <= 110 ? 'text-emerald-700' : 'text-amber-700' }}">
+                            {{ !is_null($rendValor) ? number_format($rendValor, 1) . '%' : '—' }}
+                        </span>
+                    </div>
+                    <div class="w-full bg-slate-200/70 rounded-full h-1.5 mt-1.5 overflow-hidden">
+                        <div class="h-1.5 rounded-full {{ $pctEntrega >= 95 ? 'bg-emerald-500' : ($pctEntrega > 0 ? 'bg-cyan-500' : 'bg-slate-300') }}"
+                             style="width: {{ $pctEntrega }}%"></div>
+                    </div>
+                </div>
+
+                <div class="flex items-center justify-between text-[11px] font-mono text-slate-500">
+                    <span>
+                        @if($op->estado === 'BR DESTRUIDO')
+                            <span class="text-rose-600 font-bold">Retirado ({{ $op->acta_destruccion_numero ?? 'Destruido' }})</span>
+                        @elseif($ubicacionCorta)
+                            <span class="text-cyan-800 font-bold"><i class="fas fa-map-marker-alt text-cyan-500 mr-1"></i>{{ $ubicacionCorta }}</span>
+                        @else
+                            <span class="italic text-slate-400">Sin ubicación 3D</span>
+                        @endif
+                    </span>
+                    @if($aptoDest)
+                        <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-black uppercase">Destrucción ICA</span>
+                    @elseif($op->fecha_vencimiento)
+                        <span>Venc: {{ $op->fecha_vencimiento }}</span>
+                    @endif
                 </div>
             </div>
-        @endif
+
+            <!-- Pie de Acciones Tarjeta -->
+            <div class="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-1.5">
+                <div>
+                    @if(!auth()->user()->hasRole(['calidad', 'CALIDAD']))
+                        @if($op->estado === 'OP CREADA' || $op->estado === 'borrador')
+                            <button @click="abrirModalEnviar({{ $op->id }}, '{{ $op->op }}')"
+                                    class="px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase text-white bg-amber-500 hover:bg-amber-600 inline-flex items-center gap-1">
+                                <i class="fas fa-paper-plane"></i> Enviar
+                            </button>
+                        @elseif(in_array($op->estado, ['OP EN PRODUCCION', 'enviada_a_maquila', 'en_proceso', 'entrega_parcial']))
+                            <a href="{{ route('maquila.recepcion', $op->id) }}"
+                               class="px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase text-white bg-[#005889] hover:bg-cyan-600 inline-flex items-center gap-1">
+                                <i class="fas fa-truck-loading"></i> Recibir
+                            </a>
+                        @elseif($op->estado === 'OP TERMINADA - BR PENDIENTE' || $op->estado === 'completada_pendiente_liquidacion')
+                            <a href="{{ route('maquila.llegada_br_form', $op->id) }}"
+                               class="px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase text-white bg-purple-600 hover:bg-purple-700 inline-flex items-center gap-1">
+                                <i class="fas fa-file-medical"></i> Llegada BR
+                            </a>
+                        @elseif($op->estado === 'BR REVISION DT')
+                            <button @click="abrirModalRevisionDt({{ $op->id }}, '{{ $op->op }}')"
+                                    class="px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase text-white bg-indigo-600 hover:bg-indigo-700 inline-flex items-center gap-1">
+                                <i class="fas fa-user-check"></i> Rev. DT
+                            </button>
+                        @endif
+                    @endif
+                    @if($op->estado === 'BR REVISION CALIDAD')
+                        <button @click="abrirModalRevisionQa({{ $op->id }}, '{{ $op->op }}')"
+                                class="px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase text-white bg-cyan-600 hover:bg-cyan-700 inline-flex items-center gap-1">
+                            <i class="fas fa-shield-alt"></i> Dictamen QA
+                        </button>
+                    @endif
+                </div>
+
+                <div class="inline-flex items-center gap-1">
+                    <a href="{{ route('maquila.show', $op->id) }}"
+                       class="px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase text-slate-700 bg-slate-100 hover:bg-slate-900 hover:text-white transition-all"
+                       title="Ver Radar 360°">
+                        Radar 360°
+                    </a>
+                    @if(!auth()->user()->hasRole(['calidad', 'CALIDAD']))
+                        @if($op->estado !== 'BR DESTRUIDO')
+                            <button type="button"
+                                    @click="abrirModalDestruccionIndividual({ id: {{ $op->id }}, lote: '{{ addslashes($op->lote ?? '') }}', op: '{{ addslashes($op->op ?? '') }}', producto: '{{ addslashes($op->producto_nombre ?? '') }}', ubicacion: '{{ addslashes($op->posicion_archivo_fisico ?? 'Sin ubicación física') }}' })"
+                                    class="w-7 h-7 rounded-lg text-rose-600 bg-rose-50 hover:bg-rose-600 hover:text-white border border-rose-200 inline-flex items-center justify-center transition-all"
+                                    title="Destruir BR">
+                                <i class="fas fa-fire-alt text-[10px]"></i>
+                            </button>
+                        @endif
+                        <a href="{{ route('maquila.edit', $op->id) }}"
+                           class="w-7 h-7 rounded-lg text-slate-600 bg-white hover:bg-cyan-600 hover:text-white border border-slate-200 inline-flex items-center justify-center transition-all"
+                           title="Editar">
+                            <i class="fas fa-pen text-[10px]"></i>
+                        </a>
+                        @if(auth()->user()->isAdmin() || auth()->user()->hasRole(['admin', 'ADMIN', 'Administrador']))
+                            <button type="button"
+                                    @click="confirmarEliminar({{ $op->id }}, '{{ addslashes($op->op ?? '') }}', '{{ addslashes($op->lote ?? '') }}')"
+                                    class="w-7 h-7 rounded-lg text-red-600 bg-red-50 hover:bg-red-600 hover:text-white border border-red-200 inline-flex items-center justify-center transition-all"
+                                    title="Eliminar">
+                                <i class="fas fa-trash-alt text-[10px]"></i>
+                            </button>
+                        @endif
+                    @endif
+                </div>
+            </div>
+        </div>
+        @empty
+        <div class="col-span-full bg-white rounded-2xl border border-slate-200 p-12 text-center text-slate-400">
+            <i class="fas fa-folder-open text-2xl mb-2 text-slate-300"></i>
+            <p class="text-sm font-bold text-slate-600">No se encontraron órdenes de maquila</p>
+        </div>
+        @endforelse
     </div>
+
+    <!-- Paginación compartida para ambas vistas -->
+    @if($orders instanceof \Illuminate\Pagination\LengthAwarePaginator && $orders->hasPages())
+        <div class="card-3d px-5 py-3.5 bg-white border border-slate-200/80 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3">
+            <div class="text-xs font-bold text-slate-600">
+                Mostrando del <span class="font-mono text-cyan-700 font-black">{{ $orders->firstItem() }}</span> al <span class="font-mono text-cyan-700 font-black">{{ $orders->lastItem() }}</span> de <span class="font-mono font-black text-slate-900">{{ $orders->total() }}</span> órdenes
+            </div>
+            <div>
+                {{ $orders->links() }}
+            </div>
+        </div>
+    @endif
 
     <!-- MODAL 1: Enviar OP a Maquilador (Paso 2) -->
     <div x-show="modalEnviar" x-cloak style="display: none;"
@@ -1019,13 +1275,24 @@
 
 <script>
 function maquilaDashboardApp(lotesProceso = [], ordersHistoricos = [], preloadedMap = {}) {
+    let savedView = 'tabla';
+    try {
+        const stored = localStorage.getItem('aurotrace_maquila_view_mode');
+        if (stored === 'tarjetas' || stored === 'tabla') savedView = stored;
+    } catch (e) {}
+
     return {
         lotesProceso: lotesProceso,
         ordersHistoricos: ordersHistoricos,
         occupiedMap: preloadedMap,
+        viewMode: savedView,
         tab: 'PROCESO',
         search: '{{ addslashes(request('buscar', '')) }}',
         statusFilter: 'TODOS',
+        setViewMode(mode) {
+            this.viewMode = mode;
+            try { localStorage.setItem('aurotrace_maquila_view_mode', mode); } catch (e) {}
+        },
         modalEditar: false,
         modalEnviar: false,
         modalRevisionDt: false,
