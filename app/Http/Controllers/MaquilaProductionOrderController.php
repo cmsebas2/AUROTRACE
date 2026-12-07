@@ -57,7 +57,7 @@ class MaquilaProductionOrderController extends Controller
      */
     protected function ensureSchema()
     {
-        return Cache::remember('aurotrace_maquila_schema_ensured_v4', 86400, function () {
+        return Cache::remember('aurotrace_maquila_schema_ensured_v5', 86400, function () {
             try {
                 if (!Schema::hasTable('batch_record_destructions')) {
                     Schema::create('batch_record_destructions', function ($table) {
@@ -129,6 +129,30 @@ class MaquilaProductionOrderController extends Controller
                 if (Schema::hasTable('maquiladores')) {
                     try {
                         DB::statement("DELETE FROM maquiladores WHERE nombre ~ '^[0-9]' OR nombre IN ('4 MILLONES', '24 G', '5 ML', '5 KG', '200 L')");
+                        DB::table('maquiladores')->where('nombre', 'ILIKE', '%QOPPA%')->update([
+                            'activo' => false,
+                            'deleted_at' => Carbon::now(),
+                            'updated_at' => Carbon::now(),
+                        ]);
+                        $oldGen = DB::table('maquiladores')->where('nombre', 'ILIKE', '%MAQUILADOR GENERAL%')->first();
+                        if ($oldGen) {
+                            DB::table('maquiladores')->where('id', $oldGen->id)->update([
+                                'nombre' => 'LABORATORIOS AUROFARMA',
+                                'activo' => true,
+                                'deleted_at' => null,
+                                'updated_at' => Carbon::now(),
+                            ]);
+                        }
+                        if (!DB::table('maquiladores')->where('nombre', 'HERBARIO LAB SAS')->exists()) {
+                            DB::table('maquiladores')->insert([
+                                'nombre' => 'HERBARIO LAB SAS',
+                                'activo' => true,
+                                'certificado_bpm_ica_vigente_hasta' => Carbon::now()->addMonths(12)->toDateString(),
+                                'created_at' => Carbon::now(),
+                                'updated_at' => Carbon::now(),
+                            ]);
+                        }
+                        Cache::forget('maquila_active_maquiladores_list');
                     } catch (\Throwable $e) {}
                 }
             } catch (\Throwable $e) {

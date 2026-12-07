@@ -23,7 +23,7 @@ class ProduccionController extends Controller
      */
     protected function ensurePlanningSchema(): void
     {
-        Cache::remember('aurotrace_produccion_planning_schema_v2', 86400, function () {
+        Cache::remember('aurotrace_produccion_planning_schema_v3', 86400, function () {
             try {
                 if (Schema::hasTable('maquila_production_orders')) {
                     Schema::table('maquila_production_orders', function ($table) {
@@ -59,6 +59,72 @@ class ProduccionController extends Controller
                         }
                     } catch (\Throwable $e) {
                         Log::warning('ensurePlanningSchema maquila_items alter notice: ' . $e->getMessage());
+                    }
+                }
+
+                if (Schema::hasTable('maquiladores')) {
+                    try {
+                        $likeOp = (DB::getDriverName() === 'pgsql') ? 'ILIKE' : 'LIKE';
+
+                        // 1. Retirar QOPPA de la lista activa (sin eliminar órdenes históricas)
+                        DB::table('maquiladores')
+                            ->where('nombre', $likeOp, '%QOPPA%')
+                            ->update([
+                                'activo' => false,
+                                'deleted_at' => Carbon::now(),
+                                'updated_at' => Carbon::now(),
+                            ]);
+
+                        // 2. Renombrar AUROFARMA MAQUILADOR GENERAL -> LABORATORIOS AUROFARMA
+                        $existingLabAuro = DB::table('maquiladores')->where('nombre', 'LABORATORIOS AUROFARMA')->first();
+                        $oldGeneral = DB::table('maquiladores')->where('nombre', $likeOp, '%MAQUILADOR GENERAL%')->first();
+                        if ($oldGeneral) {
+                            if ($existingLabAuro && $existingLabAuro->id !== $oldGeneral->id) {
+                                DB::table('maquila_production_orders')
+                                    ->where('maquilador_id', $oldGeneral->id)
+                                    ->update(['maquilador_id' => $existingLabAuro->id]);
+                                DB::table('maquiladores')
+                                    ->where('id', $oldGeneral->id)
+                                    ->update(['activo' => false, 'deleted_at' => Carbon::now()]);
+                            } else {
+                                DB::table('maquiladores')
+                                    ->where('id', $oldGeneral->id)
+                                    ->update([
+                                        'nombre' => 'LABORATORIOS AUROFARMA',
+                                        'activo' => true,
+                                        'deleted_at' => null,
+                                        'updated_at' => Carbon::now(),
+                                    ]);
+                            }
+                        } elseif (!$existingLabAuro) {
+                            DB::table('maquiladores')->insert([
+                                'nombre' => 'LABORATORIOS AUROFARMA',
+                                'activo' => true,
+                                'certificado_bpm_ica_vigente_hasta' => Carbon::now()->addMonths(24)->toDateString(),
+                                'created_at' => Carbon::now(),
+                                'updated_at' => Carbon::now(),
+                            ]);
+                        }
+
+                        // 3. Agregar HERBARIO LAB SAS
+                        $herbario = DB::table('maquiladores')->where('nombre', 'HERBARIO LAB SAS')->first();
+                        if ($herbario) {
+                            DB::table('maquiladores')
+                                ->where('id', $herbario->id)
+                                ->update(['activo' => true, 'deleted_at' => null, 'updated_at' => Carbon::now()]);
+                        } else {
+                            DB::table('maquiladores')->insert([
+                                'nombre' => 'HERBARIO LAB SAS',
+                                'activo' => true,
+                                'certificado_bpm_ica_vigente_hasta' => Carbon::now()->addMonths(12)->toDateString(),
+                                'created_at' => Carbon::now(),
+                                'updated_at' => Carbon::now(),
+                            ]);
+                        }
+
+                        Cache::forget('maquila_active_maquiladores_list');
+                    } catch (\Throwable $e) {
+                        Log::warning('ensurePlanningSchema maquiladores sync notice: ' . $e->getMessage());
                     }
                 }
 

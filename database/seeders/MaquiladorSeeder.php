@@ -14,7 +14,8 @@ class MaquiladorSeeder extends Seeder
     public function run(): void
     {
         $maquiladores = [
-            ['nombre' => 'QOPPA PHARMA', 'nit' => '900.123.456-1', 'vigencia_meses' => 12],
+            ['nombre' => 'LABORATORIOS AUROFARMA', 'nit' => '900.123.456-0', 'vigencia_meses' => 24],
+            ['nombre' => 'HERBARIO LAB SAS', 'nit' => '901.000.000-1', 'vigencia_meses' => 12],
             ['nombre' => 'INSEC', 'nit' => '800.987.654-2', 'vigencia_meses' => 18],
             ['nombre' => 'RATAR', 'nit' => '890.321.654-3', 'vigencia_meses' => 6],
             ['nombre' => 'DECNO', 'nit' => '901.456.789-4', 'vigencia_meses' => 24],
