@@ -37,7 +37,7 @@ class MasterItemsCatalog
     {
         if (self::$items === null) {
             try {
-                self::$items = Cache::rememberForever('aurotrace_master_items_catalog_v2', function () {
+                self::$items = Cache::rememberForever('aurotrace_master_items_catalog_v3', function () {
                     return self::loadItemsFromDisk();
                 });
             } catch (\Throwable $e) {

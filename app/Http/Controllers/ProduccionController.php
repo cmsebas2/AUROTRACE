@@ -821,13 +821,10 @@ class ProduccionController extends Controller
     }
 
     /**
-     * Guarda una nueva orden en Planeación (estado PLANEADA).
+     * Sanitiza y valida los datos del formulario de Planeación (Crear y Editar).
      */
-    public function storePlaneacion(Request $request)
+    protected function validatePlaneacionRequest(Request $request): array
     {
-        $this->authorizeProductionAccess(true);
-        $this->ensurePlanningSchema();
-
         $rawItems = $request->input('items', []);
         $cleanItems = [];
         if (is_array($rawItems)) {
@@ -854,7 +851,7 @@ class ProduccionController extends Controller
             $request->merge(['producto_id' => null]);
         }
 
-        $validated = $request->validate([
+        return $request->validate([
             'fecha_planeacion' => 'required|date',
             'fecha_estimada_produccion' => 'nullable|date',
             'producto_nombre' => 'required|string|max:255',
@@ -876,6 +873,17 @@ class ProduccionController extends Controller
             'items.required' => 'Debe agregar al menos una presentación.',
             'items.min' => 'Debe agregar al menos una presentación.',
         ]);
+    }
+
+    /**
+     * Guarda una nueva orden en Planeación (estado PLANEADA).
+     */
+    public function storePlaneacion(Request $request)
+    {
+        $this->authorizeProductionAccess(true);
+        $this->ensurePlanningSchema();
+
+        $validated = $this->validatePlaneacionRequest($request);
 
         DB::beginTransaction();
         try {
@@ -934,6 +942,100 @@ class ProduccionController extends Controller
             DB::rollBack();
             Log::error('Error creando planeación: ' . $e->getMessage());
             return back()->withInput()->with('error', 'Error al guardar la planeación: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Actualiza una orden existente en estado PLANEADA.
+     */
+    public function updatePlaneacion(Request $request, $id)
+    {
+        $this->authorizeProductionAccess(true);
+        $this->ensurePlanningSchema();
+
+        $order = MaquilaProductionOrder::with('items')->findOrFail($id);
+        if ($order->estado !== 'PLANEADA') {
+            return back()->with('error', 'Solo se pueden editar órdenes que aún estén en estado PLANEADA.');
+        }
+
+        $validated = $this->validatePlaneacionRequest($request);
+
+        $oldValues = [
+            'fecha_planeacion' => $order->fecha_planeacion ? $order->fecha_planeacion->format('Y-m-d') : null,
+            'fecha_estimada_produccion' => $order->fecha_estimada_produccion ? $order->fecha_estimada_produccion->format('Y-m-d') : null,
+            'producto_nombre' => $order->producto_nombre,
+            'prioridad' => $order->prioridad,
+            'maquilador_id' => $order->maquilador_id,
+            'tamano_lote' => $order->tamano_lote . ' ' . $order->unidad_medida,
+            'vigencia_meses' => $order->vigencia_meses,
+            'observaciones' => $order->observaciones,
+        ];
+
+        DB::beginTransaction();
+        try {
+            $order->update([
+                'fecha_planeacion' => $validated['fecha_planeacion'],
+                'fecha_estimada_produccion' => $validated['fecha_estimada_produccion'] ?? null,
+                'fecha_creacion' => $validated['fecha_planeacion'],
+                'producto_nombre' => strtoupper(trim($validated['producto_nombre'])),
+                'producto_id' => $validated['producto_id'] ?? null,
+                'prioridad' => strtoupper($validated['prioridad']),
+                'forma_farmaceutica' => !empty($validated['forma_farmaceutica']) ? strtoupper(trim($validated['forma_farmaceutica'])) : null,
+                'tamano_lote' => (float) $validated['tamano_lote'],
+                'unidad_medida' => strtoupper($validated['tamano_lote_unidad']),
+                'vigencia_meses' => (int) $validated['vigencia_meses'],
+                'maquilador_id' => $validated['maquilador_id'],
+                'observaciones' => $validated['observaciones'] ?? null,
+            ]);
+
+            $order->items()->delete();
+            foreach ($validated['items'] as $itemData) {
+                MaquilaItem::create([
+                    'maquila_production_order_id' => $order->id,
+                    'codigo_item' => $itemData['codigo_item'],
+                    'descripcion_producto' => $order->producto_nombre,
+                    'forma_farmaceutica' => $order->forma_farmaceutica,
+                    'lote_fisico' => 'PENDIENTE',
+                    'presentacion' => $itemData['presentacion'],
+                    'cantidad_programada' => (float) $itemData['cantidad_programada'],
+                    'unidad_medida' => $itemData['unidad_medida'],
+                ]);
+            }
+
+            MaquilaOrderStageLog::where('maquila_production_order_id', $order->id)
+                ->where('estado', 'PLANEADA')
+                ->update([
+                    'started_at' => Carbon::parse($validated['fecha_planeacion'])->startOfDay(),
+                ]);
+
+            AuditLog::create([
+                'user_id' => Auth::id(),
+                'action' => 'EDICION_PLANEACION_PRODUCCION',
+                'model_type' => MaquilaProductionOrder::class,
+                'model_id' => $order->id,
+                'reason' => substr("Actualización de Planeación #{$order->id} ({$order->producto_nombre}, Prioridad: {$order->prioridad}).", 0, 250),
+                'old_values' => json_encode($oldValues),
+                'new_values' => json_encode([
+                    'fecha_planeacion' => $validated['fecha_planeacion'],
+                    'fecha_estimada_produccion' => $validated['fecha_estimada_produccion'] ?? null,
+                    'producto_nombre' => $order->producto_nombre,
+                    'prioridad' => $order->prioridad,
+                    'maquilador_id' => $order->maquilador_id,
+                    'tamano_lote' => $order->tamano_lote . ' ' . $order->unidad_medida,
+                    'vigencia_meses' => $order->vigencia_meses,
+                    'observaciones' => $order->observaciones,
+                ]),
+                'ip_address' => $request->ip(),
+            ]);
+
+            DB::commit();
+
+            return redirect()->route('produccion.planeacion')
+                ->with('success', "Planeación #{$order->id} ({$order->producto_nombre}) actualizada correctamente.");
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            Log::error('Error actualizando planeación: ' . $e->getMessage());
+            return back()->withInput()->with('error', 'Error al actualizar la planeación: ' . $e->getMessage());
         }
     }
 

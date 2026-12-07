@@ -172,6 +172,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/calendario/data', [ProduccionController::class, 'calendarioData'])->name('calendario.data');
         Route::get('/planeacion', [ProduccionController::class, 'planeacion'])->name('planeacion');
         Route::post('/planeacion', [ProduccionController::class, 'storePlaneacion'])->name('planeacion.store');
+        Route::put('/planeacion/{id}', [ProduccionController::class, 'updatePlaneacion'])->name('planeacion.update');
         Route::post('/planeacion/{id}/enviar-generacion', [ProduccionController::class, 'enviarAGeneracion'])->name('planeacion.enviar_generacion');
         Route::delete('/planeacion/{id}', [ProduccionController::class, 'destroyPlaneacion'])->name('planeacion.destroy');
         Route::get('/generacion', [ProduccionController::class, 'generacion'])->name('generacion');

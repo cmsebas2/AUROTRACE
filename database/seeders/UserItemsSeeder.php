@@ -1332,7 +1332,17 @@ class UserItemsSeeder extends Seeder
             ['A11062', 'AUROFARVIT INYECTABLE X 250 ML'],
             ['A11063', 'AUROFARVIT INYECTABLE X 500 ML'],
             ['A11064', 'AUROFARVIT ORAL X 120 ML'],
-            ['A11065', 'AUROFARVIT ORAL X 4000 ML']
+            ['A11065', 'AUROFARVIT ORAL X 4000 ML'],
+            ['A22075', 'CABATEL NF X 20ML EMIRATOS'],
+            ['A11181', 'BRIO PERFORMANCE X 2 KG - EMIRATOS'],
+            ['A11182', 'BRIO JOINTS X 2 KG - EMIRATOS'],
+            ['A11183', 'CIPERMETRINA X 1000 ML - EMIRATOS'],
+            ['A11184', 'BRILLA PEL X 2 KG - EMIRATOS'],
+            ['A11185', 'Q-IVERMEC 3.5 X 50 ML - EMIRATOS'],
+            ['A11186', 'MELOXIDOL X 50 ML - EMIRATOS'],
+            ['A11187', 'ERIPANTO INYECTABLE X 100 ML - EMIRATOS'],
+            ['A11188', 'AUROZOLE 25 CO X 1000ML - EMIRATOS'],
+            ['A11189', 'AUROCEF X 4 G - EMIRATOS']
         ];
 
         foreach (array_chunk($items, 100) as $chunk) {

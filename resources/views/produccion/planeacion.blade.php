@@ -94,22 +94,43 @@
         </a>
     </div>
 
-    <!-- Formulario de Nueva Planeación -->
+    <!-- Formulario de Nueva Planeación / Edición -->
     @if(!auth()->user()->isQualityUser() || auth()->user()->isAdmin())
-    <div x-show="mostrarFormulario" x-transition class="space-y-4">
-        <form action="{{ route('produccion.planeacion.store') }}" method="POST" class="space-y-5">
+    <div x-show="mostrarFormulario" x-transition x-ref="formPlaneacion" class="space-y-4">
+        <form :action="editandoId ? '{{ url('/produccion/planeacion') }}/' + editandoId : '{{ route('produccion.planeacion.store') }}'"
+              method="POST" class="space-y-5">
             @csrf
+            <template x-if="editandoId">
+                <input type="hidden" name="_method" value="PUT">
+            </template>
+            <input type="hidden" name="_edit_id" :value="editandoId || ''">
 
             <!-- Bloque 1: Datos de Planeación -->
-            <div class="card-3d p-6 border border-slate-200/80 bg-white space-y-5">
-                <div class="flex items-center space-x-3 pb-3 border-b border-slate-100">
-                    <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-600 flex items-center justify-center text-white shadow-3d-cyan">
-                        <i class="fas fa-calendar-plus text-lg"></i>
+            <div class="card-3d p-6 border bg-white space-y-5"
+                 :class="editandoId ? 'border-amber-300 ring-2 ring-amber-400/20' : 'border-slate-200/80'">
+                <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                    <div class="flex items-center space-x-3">
+                        <div class="w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-3d-cyan"
+                             :class="editandoId ? 'bg-gradient-to-br from-amber-500 to-orange-600' : 'bg-gradient-to-br from-indigo-500 to-cyan-600'">
+                            <i class="fas text-lg" :class="editandoId ? 'fa-pen-to-square' : 'fa-calendar-plus'"></i>
+                        </div>
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <h2 class="font-display text-lg font-black text-slate-900 tracking-tight"
+                                    x-text="editandoId ? ('Editar Planeación #' + editandoId) : 'Registrar Nueva Planeación'"></h2>
+                                <span x-show="editandoId" x-cloak
+                                      class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-100 text-amber-800 border border-amber-300">
+                                    Modo Edición
+                                </span>
+                            </div>
+                            <p class="text-xs text-slate-500">Ingrese las presentaciones primero para autocompletar producto, forma farmacéutica, vigencia y tamaño de lote (L / KG)</p>
+                        </div>
                     </div>
-                    <div>
-                        <h2 class="font-display text-lg font-black text-slate-900 tracking-tight">Registrar Nueva Planeación</h2>
-                        <p class="text-xs text-slate-500">Ingrese las presentaciones primero para autocompletar producto, forma farmacéutica, vigencia y tamaño de lote (L / KG)</p>
-                    </div>
+
+                    <button x-show="editandoId" x-cloak type="button" @click="cancelarEdicion()"
+                            class="px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition-all">
+                        <i class="fas fa-times mr-1"></i> Cancelar Edición
+                    </button>
                 </div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -118,7 +139,7 @@
                         <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-1.5">
                             Fecha de Planeación <span class="text-red-500">*</span>
                         </label>
-                        <input type="date" name="fecha_planeacion" required value="{{ old('fecha_planeacion', date('Y-m-d')) }}"
+                        <input type="date" name="fecha_planeacion" required x-model="fechaPlaneacion"
                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10 text-xs font-bold text-slate-800">
                     </div>
 
@@ -128,7 +149,7 @@
                             <i class="fas fa-calendar-check text-teal-600 text-[11px]"></i>
                             <span>Fecha Est. Producción</span>
                         </label>
-                        <input type="date" name="fecha_estimada_produccion" value="{{ old('fecha_estimada_produccion') }}"
+                        <input type="date" name="fecha_estimada_produccion" x-model="fechaEstimadaProduccion"
                                class="w-full px-3.5 py-2.5 rounded-xl border border-teal-300 bg-teal-50/30 focus:border-teal-500 focus:ring-4 focus:ring-teal-500/10 text-xs font-bold text-slate-800">
                         <p class="text-[10px] text-teal-700 font-semibold mt-1">Se refleja como hito en el Calendario</p>
                     </div>
@@ -138,12 +159,12 @@
                         <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-1.5">
                             Prioridad <span class="text-red-500">*</span>
                         </label>
-                        <select name="prioridad" required
+                        <select name="prioridad" required x-model="prioridad"
                                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10 text-xs font-black text-slate-800 uppercase">
-                            <option value="CRITICA" {{ old('prioridad') == 'CRITICA' ? 'selected' : '' }}>CRÍTICA (Urgente)</option>
-                            <option value="ALTA" {{ old('prioridad') == 'ALTA' ? 'selected' : '' }}>ALTA</option>
-                            <option value="MEDIA" {{ old('prioridad', 'MEDIA') == 'MEDIA' ? 'selected' : '' }}>MEDIA</option>
-                            <option value="BAJA" {{ old('prioridad') == 'BAJA' ? 'selected' : '' }}>BAJA</option>
+                            <option value="CRITICA">CRÍTICA (Urgente)</option>
+                            <option value="ALTA">ALTA</option>
+                            <option value="MEDIA">MEDIA</option>
+                            <option value="BAJA">BAJA</option>
                         </select>
                     </div>
 
@@ -203,11 +224,11 @@
                         <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-1.5">
                             Maquilador <span class="text-red-500">*</span>
                         </label>
-                        <select name="maquilador_id" required
+                        <select name="maquilador_id" required x-model="maquiladorId"
                                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-cyan-500 text-xs font-bold text-slate-800">
                             <option value="">-- Seleccione Laboratorio Maquilador --</option>
                             @foreach($maquiladores as $m)
-                                <option value="{{ $m->id }}" {{ old('maquilador_id') == $m->id ? 'selected' : '' }}>
+                                <option value="{{ $m->id }}">
                                     {{ $m->nombre }}
                                     @if($m->certificado_bpm_ica_vigente_hasta && \Carbon\Carbon::parse($m->certificado_bpm_ica_vigente_hasta)->isPast())
                                         (⚠ BPM VENCIDO)
@@ -222,7 +243,7 @@
                         <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-1.5">
                             Observaciones de Planeación
                         </label>
-                        <input type="text" name="observaciones" value="{{ old('observaciones') }}"
+                        <input type="text" name="observaciones" x-model="observaciones"
                                placeholder="Notas para reunión de planeación, urgencia comercial, etc."
                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-cyan-500 text-xs font-medium text-slate-800">
                     </div>
@@ -296,7 +317,7 @@
                                     <td class="px-4 py-3 whitespace-nowrap">
                                         <input type="number" step="0.001" min="0.001" :name="'items[' + index + '][cantidad_programada]'"
                                                x-model="fila.cantidad_programada"
-                                               @input="recalcularTamanoLote()"
+                                               @input="calculoManualOverride = false; recalcularTamanoLote()"
                                                required
                                                class="w-32 px-3 py-1.5 rounded-lg border border-slate-300 focus:border-cyan-500 text-xs font-mono font-black text-slate-900 text-right">
                                     </td>
@@ -333,15 +354,24 @@
                     </table>
                 </div>
 
-                <div class="flex items-center justify-between pt-3 border-t border-slate-100">
+                <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
                     <span class="text-xs text-slate-500 font-medium">
                         <i class="fas fa-info-circle text-indigo-500 mr-1.5"></i>
-                        La orden se guardará en estado <strong class="text-indigo-700">PLANEADA</strong> y no aparecerá en Control Órdenes de Producción hasta que sea generada.
+                        <span x-show="!editandoId">La orden se guardará en estado <strong class="text-indigo-700">PLANEADA</strong> y no aparecerá en Control Órdenes de Producción hasta que sea generada.</span>
+                        <span x-show="editandoId" x-cloak>Está modificando la planeación <strong class="text-amber-700" x-text="'#' + editandoId"></strong>. Los cambios quedarán registrados en el Audit Trail.</span>
                     </span>
-                    <button type="submit"
-                            class="px-6 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r from-indigo-600 to-cyan-600 shadow-3d-button hover:shadow-3d-cyan transition-all">
-                        <i class="fas fa-save mr-1.5"></i> Guardar Planeación
-                    </button>
+                    <div class="flex items-center gap-2">
+                        <button x-show="editandoId" x-cloak type="button" @click="cancelarEdicion()"
+                                class="px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition-all">
+                            Cancelar
+                        </button>
+                        <button type="submit"
+                                :class="editandoId ? 'from-amber-500 to-orange-600' : 'from-indigo-600 to-cyan-600'"
+                                class="px-6 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-gradient-to-r shadow-3d-button hover:shadow-3d-cyan transition-all">
+                            <i class="fas fa-save mr-1.5"></i>
+                            <span x-text="editandoId ? 'Guardar Cambios' : 'Guardar Planeación'"></span>
+                        </button>
+                    </div>
                 </div>
             </div>
         </form>
@@ -441,6 +471,35 @@
                             <td class="px-4 py-3.5 whitespace-nowrap text-center">
                                 @if(!auth()->user()->isQualityUser() || auth()->user()->isAdmin())
                                 <div class="flex items-center justify-center gap-2">
+                                    @php
+                                        $editPayload = [
+                                            'id' => $ord->id,
+                                            'fecha_planeacion' => $ord->fecha_planeacion ? $ord->fecha_planeacion->format('Y-m-d') : ($ord->fecha_creacion ? $ord->fecha_creacion->format('Y-m-d') : date('Y-m-d')),
+                                            'fecha_estimada_produccion' => $ord->fecha_estimada_produccion ? $ord->fecha_estimada_produccion->format('Y-m-d') : '',
+                                            'prioridad' => strtoupper($ord->prioridad ?? 'MEDIA'),
+                                            'producto_nombre' => $ord->producto_nombre ?? '',
+                                            'producto_id' => $ord->producto_id ?? '',
+                                            'forma_farmaceutica' => $ord->forma_farmaceutica ?? '',
+                                            'tamano_lote' => (float) $ord->tamano_lote,
+                                            'unidad_medida' => strtoupper($ord->unidad_medida ?? 'KG'),
+                                            'vigencia_meses' => (int) ($ord->vigencia_meses ?? 24),
+                                            'maquilador_id' => (string) ($ord->maquilador_id ?? ''),
+                                            'observaciones' => $ord->observaciones ?? '',
+                                            'items' => $ord->items->map(fn ($it) => [
+                                                'codigo_item' => $it->codigo_item,
+                                                'presentacion' => $it->presentacion,
+                                                'cantidad_programada' => (float) $it->cantidad_programada,
+                                                'unidad_medida' => $it->unidad_medida ?: 'UND',
+                                            ])->values()->all(),
+                                        ];
+                                    @endphp
+                                    <button type="button"
+                                            data-order='@json($editPayload)'
+                                            @click="editarOrden(JSON.parse($el.dataset.order))"
+                                            class="px-3 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-wider text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 transition-all"
+                                            title="Editar esta planeación">
+                                        <i class="fas fa-edit mr-1"></i> Editar
+                                    </button>
                                     <form action="{{ route('produccion.planeacion.enviar_generacion', $ord->id) }}" method="POST"
                                           onsubmit="return confirm('¿Enviar esta orden planeada al módulo de Generación?');">
                                         @csrf
@@ -486,14 +545,20 @@
 function planeacionProduccionApp() {
     return {
         mostrarFormulario: {{ $errors->any() ? 'true' : 'true' }},
+        editandoId: @json(old('_edit_id') ? (int) old('_edit_id') : null),
+        fechaPlaneacion: @json(old('fecha_planeacion', date('Y-m-d'))),
+        fechaEstimadaProduccion: @json(old('fecha_estimada_produccion', '')),
+        prioridad: @json(old('prioridad', 'MEDIA')),
         productoNombre: @json(old('producto_nombre', '')),
         productoId: @json(old('producto_id', '')),
         formaFarmaceutica: @json(old('forma_farmaceutica', '')),
         vigenciaMeses: @json(old('vigencia_meses', 24)),
         tamanoLote: @json(old('tamano_lote', '')),
         tamanoLoteUnidad: @json(old('tamano_lote_unidad', 'KG')),
+        maquiladorId: @json((string) old('maquilador_id', '')),
+        observaciones: @json(old('observaciones', '')),
         calculoAutoActivo: false,
-        calculoManualOverride: false,
+        calculoManualOverride: {{ old('_edit_id') ? 'true' : 'false' }},
         resumenCalculo: '',
         alertaCalculo: '',
         filas: (@json(old('items')) && Array.isArray(@json(old('items'))) && @json(old('items')).length > 0)
@@ -517,6 +582,79 @@ function planeacionProduccionApp() {
             }],
 
         init() {
+            this.recalcularTamanoLote();
+        },
+
+        editarOrden(ord) {
+            this.editandoId = ord.id;
+            this.fechaPlaneacion = ord.fecha_planeacion || '{{ date('Y-m-d') }}';
+            this.fechaEstimadaProduccion = ord.fecha_estimada_produccion || '';
+            this.prioridad = ord.prioridad || 'MEDIA';
+            this.productoNombre = ord.producto_nombre || '';
+            this.productoId = ord.producto_id || '';
+            this.formaFarmaceutica = ord.forma_farmaceutica || '';
+            this.vigenciaMeses = ord.vigencia_meses || 24;
+            this.tamanoLote = ord.tamano_lote || '';
+            this.tamanoLoteUnidad = ord.unidad_medida || 'KG';
+            this.maquiladorId = String(ord.maquilador_id || '');
+            this.observaciones = ord.observaciones || '';
+            this.calculoManualOverride = true;
+
+            if (Array.isArray(ord.items) && ord.items.length > 0) {
+                this.filas = ord.items.map(it => ({
+                    codigo_item: it.codigo_item || '',
+                    presentacion: it.presentacion || '',
+                    cantidad_programada: it.cantidad_programada || '',
+                    unidad_medida: it.unidad_medida || 'UND',
+                    cargando: false,
+                    noEncontrado: false,
+                    aporteTexto: ''
+                }));
+            } else {
+                this.filas = [{
+                    codigo_item: '',
+                    presentacion: '',
+                    cantidad_programada: '',
+                    unidad_medida: 'UND',
+                    cargando: false,
+                    noEncontrado: false,
+                    aporteTexto: ''
+                }];
+            }
+
+            this.mostrarFormulario = true;
+            this.recalcularTamanoLote();
+
+            this.$nextTick(() => {
+                if (this.$refs.formPlaneacion) {
+                    this.$refs.formPlaneacion.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+            });
+        },
+
+        cancelarEdicion() {
+            this.editandoId = null;
+            this.fechaPlaneacion = '{{ date('Y-m-d') }}';
+            this.fechaEstimadaProduccion = '';
+            this.prioridad = 'MEDIA';
+            this.productoNombre = '';
+            this.productoId = '';
+            this.formaFarmaceutica = '';
+            this.vigenciaMeses = 24;
+            this.tamanoLote = '';
+            this.tamanoLoteUnidad = 'KG';
+            this.maquiladorId = '';
+            this.observaciones = '';
+            this.calculoManualOverride = false;
+            this.filas = [{
+                codigo_item: '',
+                presentacion: '',
+                cantidad_programada: '',
+                unidad_medida: 'UND',
+                cargando: false,
+                noEncontrado: false,
+                aporteTexto: ''
+            }];
             this.recalcularTamanoLote();
         },
 
