@@ -23,7 +23,7 @@ class ProduccionController extends Controller
      */
     protected function ensurePlanningSchema(): void
     {
-        Cache::remember('aurotrace_produccion_planning_schema_v1', 86400, function () {
+        Cache::remember('aurotrace_produccion_planning_schema_v2', 86400, function () {
             try {
                 if (Schema::hasTable('maquila_production_orders')) {
                     Schema::table('maquila_production_orders', function ($table) {
@@ -49,6 +49,16 @@ class ProduccionController extends Controller
                         }
                     } catch (\Throwable $e) {
                         Log::warning('ensurePlanningSchema alter notice: ' . $e->getMessage());
+                    }
+                }
+
+                if (Schema::hasTable('maquila_items')) {
+                    try {
+                        if (DB::getDriverName() === 'pgsql') {
+                            DB::statement('ALTER TABLE "maquila_items" ALTER COLUMN "lote_fisico" DROP NOT NULL');
+                        }
+                    } catch (\Throwable $e) {
+                        Log::warning('ensurePlanningSchema maquila_items alter notice: ' . $e->getMessage());
                     }
                 }
 
@@ -430,6 +440,7 @@ class ProduccionController extends Controller
                     'codigo_item' => $itemData['codigo_item'],
                     'descripcion_producto' => $order->producto_nombre,
                     'forma_farmaceutica' => $order->forma_farmaceutica,
+                    'lote_fisico' => 'PENDIENTE',
                     'presentacion' => $itemData['presentacion'],
                     'cantidad_programada' => (float) $itemData['cantidad_programada'],
                     'unidad_medida' => $itemData['unidad_medida'],

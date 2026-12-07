@@ -27,6 +27,7 @@ return new class extends Migration
                 if (DB::getDriverName() === 'pgsql') {
                     DB::statement('ALTER TABLE "maquila_production_orders" ALTER COLUMN "numero_odm" DROP NOT NULL');
                     DB::statement('ALTER TABLE "maquila_production_orders" ALTER COLUMN "fecha_creacion" DROP NOT NULL');
+                    DB::statement('ALTER TABLE "maquila_items" ALTER COLUMN "lote_fisico" DROP NOT NULL');
                 } else {
                     Schema::table('maquila_production_orders', function (Blueprint $table) {
                         $table->string('numero_odm')->nullable()->change();
