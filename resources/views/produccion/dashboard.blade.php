@@ -21,6 +21,11 @@
                 <i class="fas fa-chart-gantt"></i>
                 <span>Dashboard</span>
             </a>
+            <a href="{{ route('produccion.calendario') }}"
+               class="px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider bg-teal-50 text-teal-700 hover:bg-teal-100 border border-teal-200 transition-all flex items-center space-x-1.5">
+                <i class="fas fa-calendar-days"></i>
+                <span>Calendario</span>
+            </a>
             <a href="{{ route('produccion.planeacion') }}"
                class="px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition-all flex items-center space-x-1.5">
                 <i class="fas fa-calendar-alt"></i>

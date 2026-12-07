@@ -20,6 +20,10 @@
                class="px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200">
                 <i class="fas fa-chart-gantt mr-1"></i> Dashboard
             </a>
+            <a href="{{ route('produccion.calendario') }}"
+               class="px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider bg-teal-50 text-teal-700 hover:bg-teal-100 border border-teal-200">
+                <i class="fas fa-calendar-days mr-1"></i> Calendario
+            </a>
             <a href="{{ route('produccion.planeacion') }}"
                class="px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200">
                 <i class="fas fa-calendar-alt mr-1"></i> Planeación ({{ $stats['planeadas'] }})

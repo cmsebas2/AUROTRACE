@@ -315,6 +315,15 @@
                                 <span class="flex-1 tracking-tight">Dashboard Producción</span>
                             </a>
 
+                            <!-- 4.1b Calendario de Producción -->
+                            <a href="{{ route('produccion.calendario') }}" 
+                               class="group relative flex items-center px-4 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200 {{ request()->routeIs('produccion.calendario*') ? 'bg-gradient-to-r from-teal-500/20 to-cyan-600/10 text-teal-300 border-l-4 border-teal-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]' : 'text-slate-300 hover:text-white hover:bg-slate-800/60' }}">
+                                <div class="w-8 h-8 rounded-lg flex items-center justify-center mr-3 transition-colors {{ request()->routeIs('produccion.calendario*') ? 'bg-teal-500/30 text-teal-300' : 'bg-slate-800/80 text-slate-400 group-hover:text-teal-400 group-hover:bg-slate-700' }}">
+                                    <i class="fas fa-calendar-days text-xs"></i>
+                                </div>
+                                <span class="flex-1 tracking-tight">Calendario Producción</span>
+                            </a>
+
                             <!-- 4.2 Planeación -->
                             <a href="{{ route('produccion.planeacion') }}" 
                                class="group relative flex items-center px-4 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200 {{ request()->routeIs('produccion.planeacion*') ? 'bg-gradient-to-r from-indigo-500/20 to-cyan-600/10 text-indigo-300 border-l-4 border-indigo-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]' : 'text-slate-300 hover:text-white hover:bg-slate-800/60' }}">

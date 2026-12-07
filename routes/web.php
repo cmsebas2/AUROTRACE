@@ -165,9 +165,11 @@ Route::middleware('auth')->group(function () {
     // API de autocompletado de ítems por código
     Route::get('/api/items/{codigo}', [ProductController::class, 'apiGetItem']);
 
-    // 3.4 Módulo PRODUCCIÓN (Dashboard Gantt, Planeación, Generación) + Control Órdenes de Producción (/maquilas)
+    // 3.4 Módulo PRODUCCIÓN (Dashboard Gantt, Calendario, Planeación, Generación) + Control Órdenes de Producción (/maquilas)
     Route::prefix('produccion')->name('produccion.')->group(function () {
         Route::get('/', [ProduccionController::class, 'dashboard'])->name('dashboard');
+        Route::get('/calendario', [ProduccionController::class, 'calendario'])->name('calendario');
+        Route::get('/calendario/data', [ProduccionController::class, 'calendarioData'])->name('calendario.data');
         Route::get('/planeacion', [ProduccionController::class, 'planeacion'])->name('planeacion');
         Route::post('/planeacion', [ProduccionController::class, 'storePlaneacion'])->name('planeacion.store');
         Route::post('/planeacion/{id}/enviar-generacion', [ProduccionController::class, 'enviarAGeneracion'])->name('planeacion.enviar_generacion');

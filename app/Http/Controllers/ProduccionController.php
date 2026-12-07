@@ -236,113 +236,10 @@ class ProduccionController extends Controller
         $ganttData = [];
 
         foreach ($ganttOrders as $order) {
-            // 1. Extraer cada etapa en estricto orden de flujo (id ASC: Planeada -> En Generación -> OP Creada -> ...)
-            $rawStages = [];
-            foreach ($order->stageLogs->sortBy('id')->values() as $log) {
-                $stageKey = MaquilaOrderStageLog::canonicalStage($log->estado);
-                $start = Carbon::parse($log->started_at);
-
-                // Respetar la fecha oficial digitada por el usuario para cada etapa clave
-                if ($stageKey === 'PLANEADA' && !empty($order->fecha_planeacion)) {
-                    $start = Carbon::parse($order->fecha_planeacion)->startOfDay();
-                } elseif ($stageKey === 'OP CREADA' && !empty($order->fecha_creacion)) {
-                    $start = Carbon::parse($order->fecha_creacion)->startOfDay();
-                } elseif ($stageKey === 'OP EN PRODUCCION' && !empty($order->fecha_envio_maquila)) {
-                    $start = Carbon::parse($order->fecha_envio_maquila)->startOfDay();
-                } elseif ($stageKey === 'BR REVISION DT' && !empty($order->fecha_llegada_br)) {
-                    $start = Carbon::parse($order->fecha_llegada_br)->startOfDay();
-                } elseif ($stageKey === 'BR REVISION CALIDAD' && !empty($order->fecha_revision_dt)) {
-                    $start = Carbon::parse($order->fecha_revision_dt);
-                } elseif ($stageKey === 'BR CERRADO' && !empty($order->fecha_liberacion_br)) {
-                    $start = Carbon::parse($order->fecha_liberacion_br)->startOfDay();
-                }
-
-                $rawStages[] = [
-                    'stage' => $stageKey,
-                    'start' => $start,
-                    'is_active' => is_null($log->ended_at),
-                ];
+            $entry = $this->buildOrderTimelineEntry($order, $stageDefs, $now, false);
+            if ($entry !== null) {
+                $ganttData[] = $entry;
             }
-
-            if (empty($rawStages)) {
-                continue;
-            }
-
-            // 2. Garantizar orden monotónico hacia atrás si el usuario digitó una fecha retroactiva
-            //    (ej: planeó hoy pero digitó fecha_creacion de OP de un día anterior)
-            for ($i = count($rawStages) - 2; $i >= 0; $i--) {
-                if ($rawStages[$i]['start']->gt($rawStages[$i + 1]['start'])) {
-                    $rawStages[$i]['start'] = $rawStages[$i + 1]['start']->copy();
-                }
-            }
-
-            // 3. Encadenar segmentos contiguos (end[i] = start[i+1], último = ahora)
-            $segments = [];
-            $totalStages = count($rawStages);
-            for ($i = 0; $i < $totalStages; $i++) {
-                $stageKey = $rawStages[$i]['stage'];
-                $start = $rawStages[$i]['start'];
-                $isLast = ($i === $totalStages - 1);
-                $end = $isLast ? $now->copy() : $rawStages[$i + 1]['start']->copy();
-                if ($end->lt($start)) {
-                    $end = $start->copy();
-                }
-
-                $durationHours = round($start->diffInMinutes($end) / 60, 1);
-                $durationDays = max(1, (int) ceil($start->diffInSeconds($end) / 86400));
-
-                $segments[] = [
-                    'stage' => $stageKey,
-                    'label' => $stageDefs[$stageKey]['label'] ?? $stageKey,
-                    'color' => $stageDefs[$stageKey]['color'] ?? '#64748B',
-                    'start_date' => $start->format('Y-m-d'),
-                    'end_date' => $end->format('Y-m-d'),
-                    'start_iso' => $start->toIso8601String(),
-                    'end_iso' => $end->toIso8601String(),
-                    'is_active' => $isLast && $rawStages[$i]['is_active'],
-                    'days' => $durationDays,
-                    'hours' => $durationHours,
-                ];
-            }
-
-            if (empty($segments)) {
-                continue;
-            }
-
-            $presentaciones = $order->items->map(function ($it) {
-                return [
-                    'codigo_item' => $it->codigo_item,
-                    'presentacion' => $it->presentacion,
-                    'cantidad' => (float) $it->cantidad_programada,
-                    'unidad' => $it->unidad_medida,
-                    'sdm' => $it->sdm,
-                ];
-            })->values()->all();
-
-            $currentStage = MaquilaOrderStageLog::canonicalStage($order->estado);
-
-            $ganttData[] = [
-                'id' => $order->id,
-                'maquilador_id' => $order->maquilador_id,
-                'maquilador' => $order->maquilador->nombre ?? 'Sin Maquilador',
-                'producto' => $order->producto_nombre ?: 'Producto sin nombre',
-                'forma_farmaceutica' => $order->forma_farmaceutica,
-                'lote' => $order->lote ?: 'Pendiente lote',
-                'op' => $order->op ?: 'Sin OP',
-                'odm' => $order->numero_odm ?: null,
-                'prioridad' => strtoupper((string) ($order->prioridad ?: 'MEDIA')),
-                'tamano_lote' => $order->tamano_lote,
-                'unidad_medida' => $order->unidad_medida ?: 'KG',
-                'estado_actual' => $currentStage,
-                'estado_label' => $stageDefs[$currentStage]['label'] ?? $currentStage,
-                'presentaciones' => $presentaciones,
-                'segments' => $segments,
-                'url' => in_array($currentStage, ['PLANEADA'])
-                    ? route('produccion.planeacion')
-                    : (in_array($currentStage, ['POR GENERAR'])
-                        ? route('produccion.generacion')
-                        : route('maquila.show', $order->id)),
-            ];
         }
 
         // 3. Resúmenes inferiores (4 bloques articulados)
@@ -389,6 +286,372 @@ class ProduccionController extends Controller
             'resumenControlOp',
             'resumenBatchRecords'
         ));
+    }
+
+    /**
+     * Parsea de forma segura fechas en formatos Y-m-d, Y-m, Carbon o DateTime.
+     * Retorna [Carbon $date, bool $isMonthOnly] o null si no es válida.
+     */
+    protected function parseSafeDate($value): ?array
+    {
+        if (empty($value)) {
+            return null;
+        }
+
+        if ($value instanceof \DateTimeInterface) {
+            return [Carbon::instance($value), false];
+        }
+
+        $str = trim((string) $value);
+        if ($str === '' || strtolower($str) === 'null') {
+            return null;
+        }
+
+        try {
+            if (preg_match('/^(\d{4})-(\d{2})$/', $str, $m)) {
+                return [Carbon::create((int) $m[1], (int) $m[2], 1, 0, 0, 0), true];
+            }
+            if (preg_match('/^(\d{2})\/(\d{4})$/', $str, $m)) {
+                return [Carbon::create((int) $m[2], (int) $m[1], 1, 0, 0, 0), true];
+            }
+            if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $str)) {
+                return [Carbon::createFromFormat('Y-m-d', $str)->startOfDay(), false];
+            }
+
+            return [Carbon::parse($str), false];
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
+     * Construye la estructura multi-etapa (sincronizada con el Gantt) para una orden.
+     * Si $includeHistoricFallback = true, reconstruye también etapas de lotes históricos sin stageLogs.
+     */
+    protected function buildOrderTimelineEntry(
+        MaquilaProductionOrder $order,
+        array $stageDefs,
+        Carbon $now,
+        bool $includeHistoricFallback = false
+    ): ?array {
+        $currentStage = MaquilaOrderStageLog::canonicalStage($order->estado);
+        $terminalStages = ['BR CERRADO', 'BR DESTRUIDO', 'ANULADA'];
+        $hasStageLogs = $order->stageLogs && $order->stageLogs->isNotEmpty();
+
+        $rawStages = [];
+        $monthOnlySingle = false;
+
+        if ($hasStageLogs) {
+            // 1. Extraer cada etapa en estricto orden de flujo (id ASC: Planeada -> En Generación -> OP Creada -> ...)
+            foreach ($order->stageLogs->sortBy('id')->values() as $log) {
+                $stageKey = MaquilaOrderStageLog::canonicalStage($log->estado);
+                $start = Carbon::parse($log->started_at);
+
+                // Respetar la fecha oficial digitada por el usuario para cada etapa clave
+                if ($stageKey === 'PLANEADA' && !empty($order->fecha_planeacion)) {
+                    $start = Carbon::parse($order->fecha_planeacion)->startOfDay();
+                } elseif ($stageKey === 'OP CREADA' && !empty($order->fecha_creacion)) {
+                    $start = Carbon::parse($order->fecha_creacion)->startOfDay();
+                } elseif ($stageKey === 'OP EN PRODUCCION' && !empty($order->fecha_envio_maquila)) {
+                    $start = Carbon::parse($order->fecha_envio_maquila)->startOfDay();
+                } elseif ($stageKey === 'BR REVISION DT' && !empty($order->fecha_llegada_br)) {
+                    $start = Carbon::parse($order->fecha_llegada_br)->startOfDay();
+                } elseif ($stageKey === 'BR REVISION CALIDAD' && !empty($order->fecha_revision_dt)) {
+                    $start = Carbon::parse($order->fecha_revision_dt);
+                } elseif ($stageKey === 'BR CERRADO' && !empty($order->fecha_liberacion_br)) {
+                    $start = Carbon::parse($order->fecha_liberacion_br)->startOfDay();
+                }
+
+                $rawStages[] = [
+                    'stage' => $stageKey,
+                    'start' => $start,
+                    'ended_at' => $log->ended_at ? Carbon::parse($log->ended_at) : null,
+                    'is_active' => is_null($log->ended_at),
+                ];
+            }
+        } elseif ($includeHistoricFallback) {
+            // Reconstrucción cronológica de lotes históricos a partir de sus fechas reales registradas
+            $candidates = [
+                ['PLANEADA', $order->fecha_planeacion],
+                ['POR GENERAR', $order->fecha_paso_generacion],
+                ['OP CREADA', $order->fecha_creacion],
+                ['OP EN PRODUCCION', $order->fecha_envio_maquila],
+                ['BR REVISION DT', $order->fecha_llegada_br],
+                ['BR REVISION CALIDAD', $order->fecha_revision_dt],
+                ['BR CERRADO', $order->fecha_liberacion_br],
+                ['BR DESTRUIDO', $order->fecha_destruccion_ejecutada],
+            ];
+
+            $hasProdStart = !empty($order->fecha_creacion) || !empty($order->fecha_envio_maquila);
+            $hasLaterBr = !empty($order->fecha_llegada_br) || !empty($order->fecha_revision_dt) || !empty($order->fecha_liberacion_br);
+
+            foreach ($candidates as [$stageKey, $rawVal]) {
+                $parsed = $this->parseSafeDate($rawVal);
+                if ($parsed !== null) {
+                    $rawStages[] = [
+                        'stage' => $stageKey,
+                        'start' => $parsed[0],
+                        'ended_at' => null,
+                        'is_active' => false,
+                    ];
+                }
+            }
+
+            // Si no hay fecha de creación ni envío, usar fecha_fabricacion (puede ser YYYY-MM o YYYY-MM-DD)
+            if (!$hasProdStart && !empty($order->fecha_fabricacion)) {
+                $parsedFab = $this->parseSafeDate($order->fecha_fabricacion);
+                if ($parsedFab !== null) {
+                    $fabStage = $hasLaterBr ? 'OP EN PRODUCCION' : $currentStage;
+                    array_unshift($rawStages, [
+                        'stage' => $fabStage,
+                        'start' => $parsedFab[0],
+                        'ended_at' => null,
+                        'is_active' => !in_array($currentStage, $terminalStages, true),
+                    ]);
+                    if ($parsedFab[1] && count($rawStages) === 1) {
+                        $monthOnlySingle = true;
+                    }
+                }
+            }
+
+            // Fallback absoluto: created_at con el estado actual del lote
+            if (empty($rawStages) && !empty($order->created_at)) {
+                $rawStages[] = [
+                    'stage' => $currentStage,
+                    'start' => Carbon::parse($order->created_at)->startOfDay(),
+                    'ended_at' => null,
+                    'is_active' => !in_array($currentStage, $terminalStages, true),
+                ];
+            }
+
+            // Marcar último segmento activo solo si el lote NO está cerrado/destruido/anulado
+            if (!empty($rawStages)) {
+                $lastIdx = count($rawStages) - 1;
+                $rawStages[$lastIdx]['is_active'] = !in_array($currentStage, $terminalStages, true);
+            }
+        }
+
+        if (empty($rawStages)) {
+            return null;
+        }
+
+        // 2. Garantizar orden monotónico hacia atrás si el usuario digitó una fecha retroactiva
+        for ($i = count($rawStages) - 2; $i >= 0; $i--) {
+            if ($rawStages[$i]['start']->gt($rawStages[$i + 1]['start'])) {
+                $rawStages[$i]['start'] = $rawStages[$i + 1]['start']->copy();
+            }
+        }
+
+        // 3. Encadenar segmentos contiguos (end[i] = start[i+1], último según estado terminal o actual)
+        $segments = [];
+        $totalStages = count($rawStages);
+        for ($i = 0; $i < $totalStages; $i++) {
+            $stageKey = $rawStages[$i]['stage'];
+            $start = $rawStages[$i]['start'];
+            $isLast = ($i === $totalStages - 1);
+
+            if ($isLast) {
+                $isTerminal = in_array($stageKey, $terminalStages, true) || in_array($currentStage, $terminalStages, true);
+                if ($monthOnlySingle) {
+                    $end = $start->copy()->endOfMonth();
+                } elseif (!empty($rawStages[$i]['ended_at'])) {
+                    $end = $rawStages[$i]['ended_at']->copy();
+                } elseif ($isTerminal) {
+                    $end = $start->copy()->endOfDay();
+                } else {
+                    $end = $now->gt($start) ? $now->copy() : $start->copy()->endOfDay();
+                }
+            } else {
+                $end = $rawStages[$i + 1]['start']->copy();
+            }
+
+            if ($end->lt($start)) {
+                $end = $start->copy()->endOfDay();
+            }
+
+            $durationHours = round($start->diffInMinutes($end) / 60, 1);
+            $durationDays = max(1, (int) ceil(max(1, $start->diffInSeconds($end)) / 86400));
+
+            $segments[] = [
+                'stage' => $stageKey,
+                'label' => $stageDefs[$stageKey]['label'] ?? $stageKey,
+                'color' => $stageDefs[$stageKey]['color'] ?? '#64748B',
+                'start_date' => $start->format('Y-m-d'),
+                'end_date' => $end->format('Y-m-d'),
+                'start_iso' => $start->toIso8601String(),
+                'end_iso' => $end->toIso8601String(),
+                'is_active' => $isLast && $rawStages[$i]['is_active'] && !in_array($currentStage, $terminalStages, true),
+                'is_month_only' => $monthOnlySingle,
+                'days' => $durationDays,
+                'hours' => $durationHours,
+            ];
+        }
+
+        if (empty($segments)) {
+            return null;
+        }
+
+        $presentaciones = $order->items->map(function ($it) {
+            return [
+                'codigo_item' => $it->codigo_item,
+                'presentacion' => $it->presentacion,
+                'cantidad' => (float) $it->cantidad_programada,
+                'unidad' => $it->unidad_medida,
+                'sdm' => $it->sdm,
+            ];
+        })->values()->all();
+
+        return [
+            'id' => $order->id,
+            'maquilador_id' => $order->maquilador_id,
+            'maquilador' => $order->maquilador->nombre ?? 'Sin Maquilador',
+            'producto' => $order->producto_nombre ?: 'Producto sin nombre',
+            'forma_farmaceutica' => $order->forma_farmaceutica,
+            'lote' => $order->lote ?: 'Pendiente lote',
+            'op' => $order->op ?: 'Sin OP',
+            'odm' => $order->numero_odm ?: null,
+            'prioridad' => strtoupper((string) ($order->prioridad ?: 'MEDIA')),
+            'tamano_lote' => $order->tamano_lote,
+            'unidad_medida' => $order->unidad_medida ?: 'KG',
+            'estado_actual' => $currentStage,
+            'estado_label' => $stageDefs[$currentStage]['label'] ?? $currentStage,
+            'has_stage_logs' => $hasStageLogs,
+            'presentaciones' => $presentaciones,
+            'segments' => $segments,
+            'url' => in_array($currentStage, ['PLANEADA'])
+                ? route('produccion.planeacion')
+                : (in_array($currentStage, ['POR GENERAR'])
+                    ? route('produccion.generacion')
+                    : route('maquila.show', $order->id)),
+        ];
+    }
+
+    /**
+     * Construye el payload del Calendario de Producción para un año y mes específicos,
+     * sincronizado con el Gantt multi-etapa y con acceso a todo el histórico.
+     */
+    protected function buildCalendarPayload(int $year, int $month, string $mode = 'all'): array
+    {
+        $year = max(2000, min(2100, $year));
+        $month = max(1, min(12, $month));
+        $mode = $mode === 'gantt' ? 'gantt' : 'all';
+
+        $stageDefs = MaquilaOrderStageLog::stageDefinitions();
+        $now = Carbon::now();
+
+        $monthStart = Carbon::create($year, $month, 1, 0, 0, 0);
+        $monthEnd = $monthStart->copy()->endOfMonth()->endOfDay();
+        $daysInMonth = $monthStart->daysInMonth;
+
+        $query = MaquilaProductionOrder::with(['maquilador', 'items', 'stageLogs'])
+            ->orderByDesc('id');
+
+        if ($mode === 'gantt') {
+            $query->whereHas('stageLogs');
+        }
+
+        $allOrders = $query->get();
+
+        $yearsSet = [
+            $now->year => true,
+            $year => true,
+        ];
+
+        $monthCounts = [];
+        for ($m = 1; $m <= 12; $m++) {
+            $monthCounts[$m] = 0;
+        }
+
+        $yearStart = Carbon::create($year, 1, 1, 0, 0, 0);
+        $yearEnd = Carbon::create($year, 12, 31, 23, 59, 59);
+
+        $ordersInMonth = [];
+
+        foreach ($allOrders as $order) {
+            $entry = $this->buildOrderTimelineEntry($order, $stageDefs, $now, $mode === 'all');
+            if ($entry === null || empty($entry['segments'])) {
+                continue;
+            }
+
+            $orderMin = Carbon::parse($entry['segments'][0]['start_iso']);
+            $orderMax = Carbon::parse($entry['segments'][count($entry['segments']) - 1]['end_iso']);
+
+            // Registrar años disponibles (acotado para evitar años anómalos)
+            $startY = max(2000, min(2100, $orderMin->year));
+            $endY = max(2000, min(2100, $orderMax->year));
+            for ($y = $startY; $y <= $endY; $y++) {
+                $yearsSet[$y] = true;
+            }
+
+            // Contar actividad por mes dentro del año seleccionado
+            if ($orderMin->lte($yearEnd) && $orderMax->gte($yearStart)) {
+                $fromM = $orderMin->year < $year ? 1 : $orderMin->month;
+                $toM = $orderMax->year > $year ? 12 : $orderMax->month;
+                for ($m = $fromM; $m <= $toM; $m++) {
+                    $monthCounts[$m]++;
+                }
+            }
+
+            // Incluir si se superpone al mes/año consultado
+            if ($orderMin->lte($monthEnd) && $orderMax->gte($monthStart)) {
+                $ordersInMonth[] = $entry;
+            }
+        }
+
+        $availableYears = array_keys($yearsSet);
+        sort($availableYears);
+
+        return [
+            'year' => $year,
+            'month' => $month,
+            'days_in_month' => $daysInMonth,
+            'mode' => $mode,
+            'available_years' => $availableYears,
+            'month_counts' => $monthCounts,
+            'total_in_month' => count($ordersInMonth),
+            'orders' => $ordersInMonth,
+        ];
+    }
+
+    /**
+     * SUBPÁGINA 1B: Calendario de Producción (Vista dedicada a pantalla completa,
+     * sincronizada con el Diagrama de Gantt y con navegación histórica por años y meses).
+     */
+    public function calendario(Request $request)
+    {
+        $this->authorizeProductionAccess(false);
+        $this->ensurePlanningSchema();
+
+        $now = Carbon::now();
+        $initialYear = (int) $request->query('year', $now->year);
+        $initialMonth = (int) $request->query('month', $now->month);
+        $initialMode = $request->query('mode') === 'gantt' ? 'gantt' : 'all';
+
+        $stageDefs = MaquilaOrderStageLog::stageDefinitions();
+        $maquiladores = $this->getActiveMaquiladores();
+        $initialPayload = $this->buildCalendarPayload($initialYear, $initialMonth, $initialMode);
+
+        return view('produccion.calendario', compact(
+            'stageDefs',
+            'maquiladores',
+            'initialPayload'
+        ));
+    }
+
+    /**
+     * API JSON: Datos del Calendario de Producción para cualquier año/mes/modo sin recargar página.
+     */
+    public function calendarioData(Request $request)
+    {
+        $this->authorizeProductionAccess(false);
+        $this->ensurePlanningSchema();
+
+        $now = Carbon::now();
+        $year = (int) $request->query('year', $now->year);
+        $month = (int) $request->query('month', $now->month);
+        $mode = $request->query('mode') === 'gantt' ? 'gantt' : 'all';
+
+        return response()->json($this->buildCalendarPayload($year, $month, $mode));
     }
 
     /**
