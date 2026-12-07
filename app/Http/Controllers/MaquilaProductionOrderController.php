@@ -57,7 +57,7 @@ class MaquilaProductionOrderController extends Controller
      */
     protected function ensureSchema()
     {
-        return Cache::remember('aurotrace_maquila_schema_ensured_v5', 86400, function () {
+        return Cache::remember('aurotrace_maquila_schema_ensured_v6', 86400, function () {
             try {
                 if (!Schema::hasTable('batch_record_destructions')) {
                     Schema::create('batch_record_destructions', function ($table) {
@@ -129,21 +129,61 @@ class MaquilaProductionOrderController extends Controller
                 if (Schema::hasTable('maquiladores')) {
                     try {
                         DB::statement("DELETE FROM maquiladores WHERE nombre ~ '^[0-9]' OR nombre IN ('4 MILLONES', '24 G', '5 ML', '5 KG', '200 L')");
+                    } catch (\Throwable $e) {}
+
+                    try {
                         DB::table('maquiladores')->where('nombre', 'ILIKE', '%QOPPA%')->update([
                             'activo' => false,
                             'deleted_at' => Carbon::now(),
                             'updated_at' => Carbon::now(),
                         ]);
+                    } catch (\Throwable $e) {
+                        Log::warning('ensureSchema QOPPA notice: ' . $e->getMessage());
+                    }
+
+                    try {
+                        $existingLabAuro = DB::table('maquiladores')->where('nombre', 'LABORATORIOS AUROFARMA')->first();
                         $oldGen = DB::table('maquiladores')->where('nombre', 'ILIKE', '%MAQUILADOR GENERAL%')->first();
                         if ($oldGen) {
-                            DB::table('maquiladores')->where('id', $oldGen->id)->update([
+                            if ($existingLabAuro && $existingLabAuro->id !== $oldGen->id) {
+                                DB::table('maquila_production_orders')
+                                    ->where('maquilador_id', $oldGen->id)
+                                    ->update(['maquilador_id' => $existingLabAuro->id]);
+                                DB::table('maquiladores')->where('id', $oldGen->id)->update([
+                                    'activo' => false,
+                                    'deleted_at' => Carbon::now(),
+                                    'updated_at' => Carbon::now(),
+                                ]);
+                            } else {
+                                DB::table('maquiladores')->where('id', $oldGen->id)->update([
+                                    'nombre' => 'LABORATORIOS AUROFARMA',
+                                    'activo' => true,
+                                    'deleted_at' => null,
+                                    'updated_at' => Carbon::now(),
+                                ]);
+                            }
+                        } elseif (!$existingLabAuro) {
+                            DB::table('maquiladores')->insert([
                                 'nombre' => 'LABORATORIOS AUROFARMA',
+                                'activo' => true,
+                                'certificado_bpm_ica_vigente_hasta' => Carbon::now()->addMonths(24)->toDateString(),
+                                'created_at' => Carbon::now(),
+                                'updated_at' => Carbon::now(),
+                            ]);
+                        }
+                    } catch (\Throwable $e) {
+                        Log::warning('ensureSchema LABORATORIOS AUROFARMA notice: ' . $e->getMessage());
+                    }
+
+                    try {
+                        $herbario = DB::table('maquiladores')->where('nombre', 'HERBARIO LAB SAS')->first();
+                        if ($herbario) {
+                            DB::table('maquiladores')->where('id', $herbario->id)->update([
                                 'activo' => true,
                                 'deleted_at' => null,
                                 'updated_at' => Carbon::now(),
                             ]);
-                        }
-                        if (!DB::table('maquiladores')->where('nombre', 'HERBARIO LAB SAS')->exists()) {
+                        } else {
                             DB::table('maquiladores')->insert([
                                 'nombre' => 'HERBARIO LAB SAS',
                                 'activo' => true,
@@ -152,8 +192,11 @@ class MaquilaProductionOrderController extends Controller
                                 'updated_at' => Carbon::now(),
                             ]);
                         }
-                        Cache::forget('maquila_active_maquiladores_list');
-                    } catch (\Throwable $e) {}
+                    } catch (\Throwable $e) {
+                        Log::warning('ensureSchema HERBARIO notice: ' . $e->getMessage());
+                    }
+
+                    Cache::forget('maquila_active_maquiladores_list');
                 }
             } catch (\Throwable $e) {
                 Log::warning('Error en ensureSchema: ' . $e->getMessage());

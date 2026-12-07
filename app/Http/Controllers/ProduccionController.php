@@ -23,7 +23,7 @@ class ProduccionController extends Controller
      */
     protected function ensurePlanningSchema(): void
     {
-        Cache::remember('aurotrace_produccion_planning_schema_v3', 86400, function () {
+        Cache::remember('aurotrace_produccion_planning_schema_v4', 86400, function () {
             try {
                 if (Schema::hasTable('maquila_production_orders')) {
                     Schema::table('maquila_production_orders', function ($table) {
