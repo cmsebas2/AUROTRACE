@@ -1,6 +1,6 @@
 @extends('layouts.app')
 
-@section('header_title', 'Torre de Control - Maquilas Externas & Batch Records')
+@section('header_title', 'Control Órdenes de Producción & Batch Records')
 
 @section('content')
 <div class="w-full space-y-6" x-data="maquilaDashboardApp()">
@@ -17,7 +17,7 @@
             <div class="w-2.5 h-9 bg-gradient-to-b from-cyan-500 to-aurofarma rounded-full shadow-3d-cyan flex-shrink-0"></div>
             <div>
                 <div class="flex items-center gap-2.5">
-                    <h1 class="font-display text-xl sm:text-2xl font-black text-slate-800 tracking-tight">Maquilas Externas & Batch Records</h1>
+                    <h1 class="font-display text-xl sm:text-2xl font-black text-slate-800 tracking-tight">Control Órdenes de Producción & Batch Records</h1>
                     <span class="px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[11px] font-mono font-black text-slate-600">
                         {{ number_format($totalOps ?? 0) }} OPs
                     </span>

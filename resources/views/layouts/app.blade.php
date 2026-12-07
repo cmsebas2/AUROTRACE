@@ -296,17 +296,52 @@
                         @endif
                     </div>
 
-                    <!-- 4. MAQUILAS EXTERNAS -->
-                    @if(($currentUser->hasPermission('acceso_maquilas_externas') && !$isRestrictedProfile) || in_array('acceso_maquilas_externas', $grantedOverrides))
-                    <div class="pt-2">
-                        <p class="px-4 pb-1.5 text-[10px] font-black uppercase tracking-wider text-slate-500">Cadena de Suministro</p>
-                        <a href="{{ route('maquila.index') }}" 
-                           class="group relative flex items-center px-4 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200 {{ request()->routeIs('maquila.*') ? 'bg-gradient-to-r from-cyan-500/20 to-blue-600/10 text-cyan-300 border-l-4 border-cyan-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]' : 'text-slate-300 hover:text-white hover:bg-slate-800/60' }}">
-                            <div class="w-8 h-8 rounded-lg flex items-center justify-center mr-3 transition-colors {{ request()->routeIs('maquila.*') ? 'bg-cyan-500/30 text-cyan-300' : 'bg-slate-800/80 text-slate-400 group-hover:text-cyan-400 group-hover:bg-slate-700' }}">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"></path></svg>
-                            </div>
-                            <span class="flex-1 tracking-tight">Maquilas Externas</span>
-                        </a>
+                    <!-- 4. PRODUCCIÓN (Dashboard Gantt, Planeación, Generación y Control Órdenes de Producción) -->
+                    @if($currentUser->isAdmin() || ($currentUser->hasPermission('acceso_maquilas_externas') && !$isRestrictedProfile) || in_array('acceso_maquilas_externas', $grantedOverrides))
+                    <div class="pt-2" x-data="{ openProduccion: {{ request()->routeIs('produccion.*') || request()->routeIs('maquila.*') ? 'true' : 'true' }} }">
+                        <button type="button" @click="openProduccion = !openProduccion"
+                                class="w-full px-4 pb-1.5 flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-cyan-400 hover:text-cyan-300 transition-colors">
+                            <span>PRODUCCIÓN</span>
+                            <i class="fas text-[9px]" :class="openProduccion ? 'fa-chevron-down' : 'fa-chevron-right'"></i>
+                        </button>
+
+                        <div x-show="openProduccion" class="space-y-1">
+                            <!-- 4.1 Dashboard de Producción -->
+                            <a href="{{ route('produccion.dashboard') }}" 
+                               class="group relative flex items-center px-4 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200 {{ request()->routeIs('produccion.dashboard') ? 'bg-gradient-to-r from-cyan-500/20 to-blue-600/10 text-cyan-300 border-l-4 border-cyan-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]' : 'text-slate-300 hover:text-white hover:bg-slate-800/60' }}">
+                                <div class="w-8 h-8 rounded-lg flex items-center justify-center mr-3 transition-colors {{ request()->routeIs('produccion.dashboard') ? 'bg-cyan-500/30 text-cyan-300' : 'bg-slate-800/80 text-slate-400 group-hover:text-cyan-400 group-hover:bg-slate-700' }}">
+                                    <i class="fas fa-chart-gantt text-xs"></i>
+                                </div>
+                                <span class="flex-1 tracking-tight">Dashboard Producción</span>
+                            </a>
+
+                            <!-- 4.2 Planeación -->
+                            <a href="{{ route('produccion.planeacion') }}" 
+                               class="group relative flex items-center px-4 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200 {{ request()->routeIs('produccion.planeacion*') ? 'bg-gradient-to-r from-indigo-500/20 to-cyan-600/10 text-indigo-300 border-l-4 border-indigo-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]' : 'text-slate-300 hover:text-white hover:bg-slate-800/60' }}">
+                                <div class="w-8 h-8 rounded-lg flex items-center justify-center mr-3 transition-colors {{ request()->routeIs('produccion.planeacion*') ? 'bg-indigo-500/30 text-indigo-300' : 'bg-slate-800/80 text-slate-400 group-hover:text-indigo-400 group-hover:bg-slate-700' }}">
+                                    <i class="fas fa-calendar-alt text-xs"></i>
+                                </div>
+                                <span class="flex-1 tracking-tight">Planeación</span>
+                            </a>
+
+                            <!-- 4.3 Generación -->
+                            <a href="{{ route('produccion.generacion') }}" 
+                               class="group relative flex items-center px-4 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200 {{ request()->routeIs('produccion.generacion*') ? 'bg-gradient-to-r from-sky-500/20 to-cyan-600/10 text-sky-300 border-l-4 border-sky-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]' : 'text-slate-300 hover:text-white hover:bg-slate-800/60' }}">
+                                <div class="w-8 h-8 rounded-lg flex items-center justify-center mr-3 transition-colors {{ request()->routeIs('produccion.generacion*') ? 'bg-sky-500/30 text-sky-300' : 'bg-slate-800/80 text-slate-400 group-hover:text-sky-400 group-hover:bg-slate-700' }}">
+                                    <i class="fas fa-cogs text-xs"></i>
+                                </div>
+                                <span class="flex-1 tracking-tight">Generación</span>
+                            </a>
+
+                            <!-- 4.4 Control Órdenes de Producción (antes Maquilas Externas) -->
+                            <a href="{{ route('maquila.index') }}" 
+                               class="group relative flex items-center px-4 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200 {{ request()->routeIs('maquila.*') ? 'bg-gradient-to-r from-cyan-500/20 to-blue-600/10 text-cyan-300 border-l-4 border-cyan-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]' : 'text-slate-300 hover:text-white hover:bg-slate-800/60' }}">
+                                <div class="w-8 h-8 rounded-lg flex items-center justify-center mr-3 transition-colors {{ request()->routeIs('maquila.*') ? 'bg-cyan-500/30 text-cyan-300' : 'bg-slate-800/80 text-slate-400 group-hover:text-cyan-400 group-hover:bg-slate-700' }}">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"></path></svg>
+                                </div>
+                                <span class="flex-1 tracking-tight">Control Órdenes de Producción</span>
+                            </a>
+                        </div>
                     </div>
                     @endif
 

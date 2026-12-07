@@ -24,6 +24,9 @@ class MaquilaProductionOrder extends Model
         'numero_sdm',
         'tipo_producto',
         'maquilador_id',
+        'fecha_planeacion',
+        'prioridad',
+        'fecha_paso_generacion',
         'fecha_creacion',
         'fecha_fabricacion',
         'fecha_vencimiento',
@@ -55,6 +58,8 @@ class MaquilaProductionOrder extends Model
     ];
 
     protected $casts = [
+        'fecha_planeacion' => 'date',
+        'fecha_paso_generacion' => 'datetime',
         'fecha_creacion' => 'date',
         'fecha_envio_maquila' => 'date',
         'fecha_llegada_br' => 'date',
@@ -119,6 +124,29 @@ class MaquilaProductionOrder extends Model
         return $this->hasManyThrough(MaquilaDelivery::class, MaquilaItem::class, 'maquila_production_order_id', 'maquila_item_id');
     }
 
+    public function stageLogs()
+    {
+        return $this->hasMany(MaquilaOrderStageLog::class, 'maquila_production_order_id')->orderBy('started_at', 'asc');
+    }
+
+    /**
+     * Scopes para separar el flujo articulado: Planeación -> Generación -> Control OPs
+     */
+    public function scopePlaneadas($query)
+    {
+        return $query->where('estado', 'PLANEADA');
+    }
+
+    public function scopePorGenerar($query)
+    {
+        return $query->where('estado', 'POR GENERAR');
+    }
+
+    public function scopeEnControlOp($query)
+    {
+        return $query->whereNotIn('estado', ['PLANEADA', 'POR GENERAR']);
+    }
+
     protected static function booted()
     {
         static::saving(function ($order) {
@@ -133,6 +161,69 @@ class MaquilaProductionOrder extends Model
                         $order->fecha_destruccion_br = Carbon::parse($venc)->addYear()->format('Y-m');
                     } catch (\Throwable $e) {}
                 }
+            }
+        });
+
+        // Registrar etapa inicial al crear una nueva orden (Gantt multi-etapa solo para órdenes nuevas)
+        static::created(function ($order) {
+            try {
+                if (\Illuminate\Support\Facades\Schema::hasTable('maquila_order_stage_logs')) {
+                    $stage = MaquilaOrderStageLog::canonicalStage($order->estado ?: 'OP CREADA');
+                    $start = $order->fecha_planeacion
+                        ? Carbon::parse($order->fecha_planeacion)->setTimeFrom(now())
+                        : ($order->fecha_creacion ? Carbon::parse($order->fecha_creacion)->setTimeFrom(now()) : now());
+
+                    MaquilaOrderStageLog::create([
+                        'maquila_production_order_id' => $order->id,
+                        'estado' => $stage,
+                        'started_at' => $start,
+                        'ended_at' => null,
+                        'user_id' => \Illuminate\Support\Facades\Auth::id() ?? $order->usuario_creador_id,
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('StageLog created error: ' . $e->getMessage());
+            }
+        });
+
+        // Registrar transición de etapa solo si la orden ya participa en el Gantt (órdenes nuevas)
+        static::updated(function ($order) {
+            if (!$order->wasChanged('estado')) {
+                return;
+            }
+            try {
+                if (!\Illuminate\Support\Facades\Schema::hasTable('maquila_order_stage_logs')) {
+                    return;
+                }
+                $hasLogs = MaquilaOrderStageLog::where('maquila_production_order_id', $order->id)->exists();
+                if (!$hasLogs) {
+                    return; // Orden histórica: no se agrega al Gantt
+                }
+
+                $newStage = MaquilaOrderStageLog::canonicalStage($order->estado);
+                $openLog = MaquilaOrderStageLog::where('maquila_production_order_id', $order->id)
+                    ->whereNull('ended_at')
+                    ->latest('id')
+                    ->first();
+
+                if ($openLog && $openLog->estado === $newStage) {
+                    return;
+                }
+
+                $now = now();
+                if ($openLog) {
+                    $openLog->update(['ended_at' => $now]);
+                }
+
+                MaquilaOrderStageLog::create([
+                    'maquila_production_order_id' => $order->id,
+                    'estado' => $newStage,
+                    'started_at' => $now,
+                    'ended_at' => null,
+                    'user_id' => \Illuminate\Support\Facades\Auth::id(),
+                ]);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('StageLog updated error: ' . $e->getMessage());
             }
         });
     }
@@ -208,6 +299,8 @@ class MaquilaProductionOrder extends Model
     public function getEstadoLabelAttribute(): string
     {
         $map = [
+            'PLANEADA' => 'PLANEADA',
+            'POR GENERAR' => 'POR GENERAR',
             'borrador' => 'OP CREADA',
             'OP CREADA' => 'OP CREADA',
             'enviada_a_maquila' => 'OP EN PRODUCCION',
@@ -232,6 +325,12 @@ class MaquilaProductionOrder extends Model
     public function getEstadoBadgeClassAttribute(): string
     {
         $st = $this->estado_label;
+        if ($st === 'PLANEADA') {
+            return 'bg-indigo-50 text-indigo-800 border-indigo-300';
+        }
+        if ($st === 'POR GENERAR') {
+            return 'bg-sky-50 text-sky-800 border-sky-300';
+        }
         if (str_contains($st, 'CREADA')) {
             return 'bg-slate-100 text-slate-800 border-slate-300';
         }
@@ -261,6 +360,17 @@ class MaquilaProductionOrder extends Model
         }
 
         return 'bg-slate-100 text-slate-800 border-slate-300';
+    }
+
+    public function getPrioridadBadgeClassAttribute(): string
+    {
+        return match (strtoupper((string) $this->prioridad)) {
+            'CRITICA', 'CRÍTICA', 'URGENTE' => 'bg-red-100 text-red-800 border-red-300',
+            'ALTA' => 'bg-amber-100 text-amber-800 border-amber-300',
+            'MEDIA' => 'bg-sky-100 text-sky-800 border-sky-300',
+            'BAJA' => 'bg-slate-100 text-slate-700 border-slate-300',
+            default => 'bg-slate-100 text-slate-700 border-slate-300',
+        };
     }
 
     public function getLeadTimeDiasAttribute(): int

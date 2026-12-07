@@ -32,6 +32,7 @@ use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\GenealogyController;
 use App\Http\Controllers\GlobalSignatureController;
 use App\Http\Controllers\MaquilaProductionOrderController;
+use App\Http\Controllers\ProduccionController;
 use App\Http\Controllers\ProductController;
 use App\Http\Controllers\ProductionOrderController;
 use App\Http\Controllers\QualityController;
@@ -164,7 +165,19 @@ Route::middleware('auth')->group(function () {
     // API de autocompletado de ítems por código
     Route::get('/api/items/{codigo}', [ProductController::class, 'apiGetItem']);
 
-    // 3.4 Módulo de Control de Producción en Maquilas Externas (Res. ICA 062542 / 21 CFR Part 11)
+    // 3.4 Módulo PRODUCCIÓN (Dashboard Gantt, Planeación, Generación) + Control Órdenes de Producción (/maquilas)
+    Route::prefix('produccion')->name('produccion.')->group(function () {
+        Route::get('/', [ProduccionController::class, 'dashboard'])->name('dashboard');
+        Route::get('/planeacion', [ProduccionController::class, 'planeacion'])->name('planeacion');
+        Route::post('/planeacion', [ProduccionController::class, 'storePlaneacion'])->name('planeacion.store');
+        Route::post('/planeacion/{id}/enviar-generacion', [ProduccionController::class, 'enviarAGeneracion'])->name('planeacion.enviar_generacion');
+        Route::delete('/planeacion/{id}', [ProduccionController::class, 'destroyPlaneacion'])->name('planeacion.destroy');
+        Route::get('/generacion', [ProduccionController::class, 'generacion'])->name('generacion');
+        Route::post('/generacion/{id}/generar-op', [ProduccionController::class, 'generarOp'])->name('generacion.generar_op');
+        Route::post('/generacion/{id}/devolver', [ProduccionController::class, 'devolverAPlaneacion'])->name('generacion.devolver');
+    });
+
+    // Control Órdenes de Producción (antes Maquilas Externas - Res. ICA 062542 / 21 CFR Part 11)
     Route::prefix('maquilas')->name('maquila.')->group(function () {
         Route::get('/', [MaquilaProductionOrderController::class, 'dashboard'])->name('index');
         Route::get('/crear', [MaquilaProductionOrderController::class, 'create'])->name('create');

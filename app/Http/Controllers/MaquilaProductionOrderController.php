@@ -159,7 +159,8 @@ class MaquilaProductionOrderController extends Controller
         $search = trim($request->query('buscar', ''));
         $maquiladorFilter = $request->query('maquilador_id');
 
-        $query = MaquilaProductionOrder::with(['maquilador', 'items.deliveries', 'creator', 'dtUser', 'qaUser']);
+        $query = MaquilaProductionOrder::with(['maquilador', 'items.deliveries', 'creator', 'dtUser', 'qaUser'])
+            ->enControlOp();
 
         // Filtro por Estado del Ciclo de Vida
         if ($statusFilter && $statusFilter !== 'todos') {
@@ -237,6 +238,7 @@ class MaquilaProductionOrderController extends Controller
                 $cutoffDestruccion = Carbon::now()->format('Y-m') . '-31';
                 $raw = DB::table('maquila_production_orders')
                     ->whereNull('deleted_at')
+                    ->whereNotIn('estado', ['PLANEADA', 'POR GENERAR'])
                     ->selectRaw("
                         COUNT(*) as total,
                         COUNT(CASE WHEN estado IN ('OP EN PRODUCCION', 'enviada_a_maquila', 'en_proceso', 'entrega_parcial') THEN 1 END) as produccion,
@@ -2183,6 +2185,7 @@ class MaquilaProductionOrderController extends Controller
         $cutoffDestruccion = Carbon::now()->format('Y-m') . '-31';
 
         $allOrders = MaquilaProductionOrder::with(['maquilador', 'items.deliveries', 'product', 'dtUser', 'qaUser'])
+            ->enControlOp()
             ->whereNull('deleted_at')
             ->latest('id')
             ->get();

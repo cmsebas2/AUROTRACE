@@ -1,6 +1,6 @@
 @extends('layouts.app')
 
-@section('header_title', 'Emisión de Orden de Producción - Maquilas Externas')
+@section('header_title', 'Emisión de Orden de Producción - Control Órdenes de Producción')
 
 @section('content')
 <div class="max-w-6xl mx-auto space-y-6" x-data="maquilaCreateWizard()">
