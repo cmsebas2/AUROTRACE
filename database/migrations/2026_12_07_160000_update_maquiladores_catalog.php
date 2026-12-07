@@ -14,14 +14,9 @@ return new class extends Migration
             return;
         }
 
-        // 1. Ocultar / desactivar QOPPA sin romper órdenes históricas por FK cascade
-        DB::table('maquiladores')
-            ->where('nombre', 'ILIKE', '%QOPPA%')
-            ->update([
-                'activo' => false,
-                'deleted_at' => Carbon::now(),
-                'updated_at' => Carbon::now(),
-            ]);
+        // 1. Ocultar / desactivar ÚNICAMENTE "QOPPA" exacto (conservar "QOPPA PHARMA" activo)
+        DB::statement("UPDATE maquiladores SET activo = false, deleted_at = NOW(), updated_at = NOW() WHERE UPPER(TRIM(nombre)) = 'QOPPA'");
+        DB::statement("UPDATE maquiladores SET activo = true, deleted_at = NULL, updated_at = NOW() WHERE UPPER(TRIM(nombre)) = 'QOPPA PHARMA'");
 
         // 2. Renombrar "AUROFARMA MAQUILADOR GENERAL" -> "LABORATORIOS AUROFARMA"
         $existingLabAuro = DB::table('maquiladores')

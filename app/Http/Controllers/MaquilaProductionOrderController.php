@@ -57,7 +57,7 @@ class MaquilaProductionOrderController extends Controller
      */
     protected function ensureSchema()
     {
-        return Cache::remember('aurotrace_maquila_schema_ensured_v6', 86400, function () {
+        return Cache::remember('aurotrace_maquila_schema_ensured_v7', 86400, function () {
             try {
                 if (!Schema::hasTable('batch_record_destructions')) {
                     Schema::create('batch_record_destructions', function ($table) {
@@ -132,65 +132,48 @@ class MaquilaProductionOrderController extends Controller
                     } catch (\Throwable $e) {}
 
                     try {
-                        DB::table('maquiladores')->where('nombre', 'ILIKE', '%QOPPA%')->update([
-                            'activo' => false,
-                            'deleted_at' => Carbon::now(),
-                            'updated_at' => Carbon::now(),
-                        ]);
+                        // 1. Retirar ÚNICAMENTE "QOPPA" exacto (mantener "QOPPA PHARMA" activo)
+                        DB::statement("UPDATE maquiladores SET activo = false, deleted_at = NOW(), updated_at = NOW() WHERE UPPER(TRIM(nombre)) = 'QOPPA'");
+                        DB::statement("UPDATE maquiladores SET activo = true, deleted_at = NULL, updated_at = NOW() WHERE UPPER(TRIM(nombre)) = 'QOPPA PHARMA'");
                     } catch (\Throwable $e) {
                         Log::warning('ensureSchema QOPPA notice: ' . $e->getMessage());
                     }
 
                     try {
-                        $existingLabAuro = DB::table('maquiladores')->where('nombre', 'LABORATORIOS AUROFARMA')->first();
-                        $oldGen = DB::table('maquiladores')->where('nombre', 'ILIKE', '%MAQUILADOR GENERAL%')->first();
+                        // 2. Renombrar "AUROFARMA MAQUILADOR GENERAL" -> "LABORATORIOS AUROFARMA"
+                        $existingLabAuro = DB::table('maquiladores')->whereRaw("UPPER(TRIM(nombre)) = 'LABORATORIOS AUROFARMA'")->first();
+                        $oldGen = DB::table('maquiladores')->whereRaw("UPPER(TRIM(nombre)) LIKE '%MAQUILADOR GENERAL%'")->first();
                         if ($oldGen) {
                             if ($existingLabAuro && $existingLabAuro->id !== $oldGen->id) {
                                 DB::table('maquila_production_orders')
                                     ->where('maquilador_id', $oldGen->id)
                                     ->update(['maquilador_id' => $existingLabAuro->id]);
-                                DB::table('maquiladores')->where('id', $oldGen->id)->update([
-                                    'activo' => false,
-                                    'deleted_at' => Carbon::now(),
-                                    'updated_at' => Carbon::now(),
-                                ]);
+                                DB::statement("UPDATE maquiladores SET activo = false, deleted_at = NOW(), updated_at = NOW() WHERE id = ?", [$oldGen->id]);
                             } else {
-                                DB::table('maquiladores')->where('id', $oldGen->id)->update([
-                                    'nombre' => 'LABORATORIOS AUROFARMA',
-                                    'activo' => true,
-                                    'deleted_at' => null,
-                                    'updated_at' => Carbon::now(),
-                                ]);
+                                DB::statement("UPDATE maquiladores SET nombre = 'LABORATORIOS AUROFARMA', activo = true, deleted_at = NULL, updated_at = NOW() WHERE id = ?", [$oldGen->id]);
                             }
                         } elseif (!$existingLabAuro) {
-                            DB::table('maquiladores')->insert([
-                                'nombre' => 'LABORATORIOS AUROFARMA',
-                                'activo' => true,
-                                'certificado_bpm_ica_vigente_hasta' => Carbon::now()->addMonths(24)->toDateString(),
-                                'created_at' => Carbon::now(),
-                                'updated_at' => Carbon::now(),
-                            ]);
+                            DB::statement(
+                                "INSERT INTO maquiladores (nombre, activo, certificado_bpm_ica_vigente_hasta, created_at, updated_at) VALUES (?, true, ?, NOW(), NOW())",
+                                ['LABORATORIOS AUROFARMA', Carbon::now()->addMonths(24)->toDateString()]
+                            );
+                        } else {
+                            DB::statement("UPDATE maquiladores SET activo = true, deleted_at = NULL, updated_at = NOW() WHERE id = ?", [$existingLabAuro->id]);
                         }
                     } catch (\Throwable $e) {
                         Log::warning('ensureSchema LABORATORIOS AUROFARMA notice: ' . $e->getMessage());
                     }
 
                     try {
-                        $herbario = DB::table('maquiladores')->where('nombre', 'HERBARIO LAB SAS')->first();
+                        // 3. Agregar o reactivar "HERBARIO LAB SAS"
+                        $herbario = DB::table('maquiladores')->whereRaw("UPPER(TRIM(nombre)) = 'HERBARIO LAB SAS'")->first();
                         if ($herbario) {
-                            DB::table('maquiladores')->where('id', $herbario->id)->update([
-                                'activo' => true,
-                                'deleted_at' => null,
-                                'updated_at' => Carbon::now(),
-                            ]);
+                            DB::statement("UPDATE maquiladores SET activo = true, deleted_at = NULL, updated_at = NOW() WHERE id = ?", [$herbario->id]);
                         } else {
-                            DB::table('maquiladores')->insert([
-                                'nombre' => 'HERBARIO LAB SAS',
-                                'activo' => true,
-                                'certificado_bpm_ica_vigente_hasta' => Carbon::now()->addMonths(12)->toDateString(),
-                                'created_at' => Carbon::now(),
-                                'updated_at' => Carbon::now(),
-                            ]);
+                            DB::statement(
+                                "INSERT INTO maquiladores (nombre, activo, certificado_bpm_ica_vigente_hasta, created_at, updated_at) VALUES (?, true, ?, NOW(), NOW())",
+                                ['HERBARIO LAB SAS', Carbon::now()->addMonths(12)->toDateString()]
+                            );
                         }
                     } catch (\Throwable $e) {
                         Log::warning('ensureSchema HERBARIO notice: ' . $e->getMessage());
