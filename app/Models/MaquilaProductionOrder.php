@@ -210,15 +210,33 @@ class MaquilaProductionOrder extends Model
                     return;
                 }
 
-                $now = now();
+                // Determinar la fecha real de inicio de la nueva etapa según la fecha digitada por el usuario
+                $stageDate = now();
+                if ($newStage === 'PLANEADA' && !empty($order->fecha_planeacion)) {
+                    $stageDate = Carbon::parse($order->fecha_planeacion)->startOfDay();
+                } elseif ($newStage === 'OP CREADA' && !empty($order->fecha_creacion)) {
+                    $stageDate = Carbon::parse($order->fecha_creacion)->startOfDay();
+                } elseif ($newStage === 'OP EN PRODUCCION' && !empty($order->fecha_envio_maquila)) {
+                    $stageDate = Carbon::parse($order->fecha_envio_maquila)->startOfDay();
+                } elseif ($newStage === 'BR REVISION DT' && !empty($order->fecha_llegada_br)) {
+                    $stageDate = Carbon::parse($order->fecha_llegada_br)->startOfDay();
+                } elseif ($newStage === 'BR REVISION CALIDAD' && !empty($order->fecha_revision_dt)) {
+                    $stageDate = Carbon::parse($order->fecha_revision_dt);
+                } elseif ($newStage === 'BR CERRADO' && !empty($order->fecha_liberacion_br)) {
+                    $stageDate = Carbon::parse($order->fecha_liberacion_br)->startOfDay();
+                }
+
                 if ($openLog) {
-                    $openLog->update(['ended_at' => $now]);
+                    $closeAt = $stageDate->lt(Carbon::parse($openLog->started_at))
+                        ? Carbon::parse($openLog->started_at)
+                        : $stageDate;
+                    $openLog->update(['ended_at' => $closeAt]);
                 }
 
                 MaquilaOrderStageLog::create([
                     'maquila_production_order_id' => $order->id,
                     'estado' => $newStage,
-                    'started_at' => $now,
+                    'started_at' => $stageDate,
                     'ended_at' => null,
                     'user_id' => \Illuminate\Support\Facades\Auth::id(),
                 ]);

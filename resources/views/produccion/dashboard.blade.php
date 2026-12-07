@@ -521,7 +521,7 @@ function produccionGanttApp() {
         activeStages: [...allStageKeys],
         search: '',
         selectedMaquilador: '',
-        windowDays: 30,
+        windowDays: 0,
         collapsedGroups: [],
         selectedSegmentDetail: null,
 
@@ -627,15 +627,20 @@ function produccionGanttApp() {
                 return { startMs, endMs };
             }
 
-            let minMs = nowMs - (7 * dayMs);
+            let minMs = null;
             let maxMs = nowMs + (2 * dayMs);
             for (const o of list) {
                 for (const s of this.visibleSegments(o)) {
                     const sMs = new Date(s.start_iso).getTime();
                     const eMs = new Date(s.end_iso).getTime();
-                    if (!isNaN(sMs) && sMs < minMs) minMs = sMs;
+                    if (!isNaN(sMs) && (minMs === null || sMs < minMs)) minMs = sMs;
                     if (!isNaN(eMs) && eMs > maxMs) maxMs = eMs;
                 }
+            }
+            if (minMs === null) {
+                minMs = nowMs - (7 * dayMs);
+            } else {
+                minMs = minMs - (1 * dayMs);
             }
             if (maxMs - minMs < 3 * dayMs) {
                 maxMs = minMs + (7 * dayMs);

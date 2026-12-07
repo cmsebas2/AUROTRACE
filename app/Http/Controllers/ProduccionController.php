@@ -194,7 +194,24 @@ class ProduccionController extends Controller
         foreach ($ganttOrders as $order) {
             $segments = [];
             foreach ($order->stageLogs as $log) {
+                $stageKey = MaquilaOrderStageLog::canonicalStage($log->estado);
                 $start = Carbon::parse($log->started_at);
+
+                // Respetar la fecha oficial digitada por el usuario para cada etapa clave
+                if ($stageKey === 'PLANEADA' && !empty($order->fecha_planeacion)) {
+                    $start = Carbon::parse($order->fecha_planeacion)->startOfDay();
+                } elseif ($stageKey === 'OP CREADA' && !empty($order->fecha_creacion)) {
+                    $start = Carbon::parse($order->fecha_creacion)->startOfDay();
+                } elseif ($stageKey === 'OP EN PRODUCCION' && !empty($order->fecha_envio_maquila)) {
+                    $start = Carbon::parse($order->fecha_envio_maquila)->startOfDay();
+                } elseif ($stageKey === 'BR REVISION DT' && !empty($order->fecha_llegada_br)) {
+                    $start = Carbon::parse($order->fecha_llegada_br)->startOfDay();
+                } elseif ($stageKey === 'BR REVISION CALIDAD' && !empty($order->fecha_revision_dt)) {
+                    $start = Carbon::parse($order->fecha_revision_dt);
+                } elseif ($stageKey === 'BR CERRADO' && !empty($order->fecha_liberacion_br)) {
+                    $start = Carbon::parse($order->fecha_liberacion_br)->startOfDay();
+                }
+
                 $end = $log->ended_at ? Carbon::parse($log->ended_at) : $now;
                 if ($end->lt($start)) {
                     $end = $start->copy();
@@ -202,7 +219,6 @@ class ProduccionController extends Controller
 
                 $durationHours = round($start->diffInMinutes($end) / 60, 1);
                 $durationDays = max(1, (int) ceil($start->diffInSeconds($end) / 86400));
-                $stageKey = MaquilaOrderStageLog::canonicalStage($log->estado);
 
                 $segments[] = [
                     'stage' => $stageKey,
