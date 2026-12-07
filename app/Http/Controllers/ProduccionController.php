@@ -23,12 +23,15 @@ class ProduccionController extends Controller
      */
     protected function ensurePlanningSchema(): void
     {
-        Cache::remember('aurotrace_produccion_planning_schema_v5', 86400, function () {
+        Cache::remember('aurotrace_produccion_planning_schema_v6', 86400, function () {
             try {
                 if (Schema::hasTable('maquila_production_orders')) {
                     Schema::table('maquila_production_orders', function ($table) {
                         if (!Schema::hasColumn('maquila_production_orders', 'fecha_planeacion')) {
                             $table->date('fecha_planeacion')->nullable();
+                        }
+                        if (!Schema::hasColumn('maquila_production_orders', 'fecha_estimada_produccion')) {
+                            $table->date('fecha_estimada_produccion')->nullable();
                         }
                         if (!Schema::hasColumn('maquila_production_orders', 'prioridad')) {
                             $table->string('prioridad', 20)->nullable()->default('MEDIA');
@@ -187,10 +190,60 @@ class ProduccionController extends Controller
         $stageDefs = MaquilaOrderStageLog::stageDefinitions();
         $maquiladores = $this->getActiveMaquiladores();
 
-        // 1. KPIs globales consolidados (1 sola consulta)
-        $cutoffDestruccion = Carbon::now()->format('Y-m') . '-31';
-        $kpisRaw = DB::table('maquila_production_orders')
+        // 1. Filtro de Año para KPIs (por año o todo el histórico)
+        $rawKpiYear = trim((string) $request->query('kpi_year', 'all'));
+        $kpiYear = (ctype_digit($rawKpiYear) && (int) $rawKpiYear >= 2000 && (int) $rawKpiYear <= 2100)
+            ? (string) ((int) $rawKpiYear)
+            : 'all';
+
+        // Calcular años disponibles para el selector de KPIs
+        $yearDates = DB::table('maquila_production_orders')
             ->whereNull('deleted_at')
+            ->select('fecha_planeacion', 'fecha_creacion', 'fecha_envio_maquila', 'fecha_fabricacion', 'created_at')
+            ->get();
+
+        $kpiYearsSet = [Carbon::now()->year => true];
+        foreach ($yearDates as $row) {
+            foreach (['fecha_planeacion', 'fecha_creacion', 'fecha_envio_maquila', 'fecha_fabricacion', 'created_at'] as $col) {
+                $val = $row->{$col} ?? null;
+                if (!empty($val) && preg_match('/^(\d{4})/', (string) $val, $m)) {
+                    $y = (int) $m[1];
+                    if ($y >= 2000 && $y <= 2100) {
+                        $kpiYearsSet[$y] = true;
+                        break;
+                    }
+                }
+            }
+        }
+        $availableKpiYears = array_keys($kpiYearsSet);
+        rsort($availableKpiYears);
+
+        // 1B. KPIs globales consolidados (1 sola consulta, filtrable por año o Todo)
+        $cutoffDestruccion = Carbon::now()->format('Y-m') . '-31';
+        $kpiQuery = DB::table('maquila_production_orders')
+            ->whereNull('deleted_at');
+
+        if ($kpiYear !== 'all') {
+            $yStart = "{$kpiYear}-01-01";
+            $yEnd = "{$kpiYear}-12-31";
+            $kpiQuery->where(function ($q) use ($kpiYear, $yStart, $yEnd) {
+                $q->whereBetween('fecha_planeacion', [$yStart, $yEnd])
+                    ->orWhereBetween('fecha_creacion', [$yStart, $yEnd])
+                    ->orWhereBetween('fecha_envio_maquila', [$yStart, $yEnd])
+                    ->orWhere('fecha_fabricacion', 'like', "{$kpiYear}%")
+                    ->orWhere(function ($q2) use ($yStart, $yEnd) {
+                        $q2->whereNull('fecha_planeacion')
+                            ->whereNull('fecha_creacion')
+                            ->whereNull('fecha_envio_maquila')
+                            ->where(function ($q3) {
+                                $q3->whereNull('fecha_fabricacion')->orWhere('fecha_fabricacion', '');
+                            })
+                            ->whereBetween('created_at', ["{$yStart} 00:00:00", "{$yEnd} 23:59:59"]);
+                    });
+            });
+        }
+
+        $kpisRaw = $kpiQuery
             ->selectRaw("
                 COUNT(*) as total_general,
                 COUNT(CASE WHEN estado = 'PLANEADA' THEN 1 END) as planeadas,
@@ -276,6 +329,8 @@ class ProduccionController extends Controller
 
         return view('produccion.dashboard', compact(
             'kpis',
+            'kpiYear',
+            'availableKpiYears',
             'stageDefs',
             'maquiladores',
             'ganttData',
@@ -501,6 +556,10 @@ class ProduccionController extends Controller
             ];
         })->values()->all();
 
+        $firstSegStart = Carbon::parse($segments[0]['start_iso']);
+        $estProdParsed = $this->parseSafeDate($order->fecha_estimada_produccion);
+        $fechaEstProd = $estProdParsed ? $estProdParsed[0]->format('Y-m-d') : null;
+
         return [
             'id' => $order->id,
             'maquilador_id' => $order->maquilador_id,
@@ -516,6 +575,9 @@ class ProduccionController extends Controller
             'estado_actual' => $currentStage,
             'estado_label' => $stageDefs[$currentStage]['label'] ?? $currentStage,
             'has_stage_logs' => $hasStageLogs,
+            'fecha_estimada_produccion' => $fechaEstProd,
+            'first_date' => $firstSegStart->format('Y-m-d'),
+            'sort_timestamp' => $firstSegStart->timestamp,
             'presentaciones' => $presentaciones,
             'segments' => $segments,
             'url' => in_array($currentStage, ['PLANEADA'])
@@ -527,24 +589,24 @@ class ProduccionController extends Controller
     }
 
     /**
-     * Construye el payload del Calendario de Producción para un año y mes específicos,
-     * sincronizado con el Gantt multi-etapa y con acceso a todo el histórico.
+     * Construye el payload del Calendario de Producción para cualquier escala temporal
+     * (month = 1M, quarter = 3M, half = 6M, year = 1A, all = Multi-Año),
+     * sincronizado con el Gantt multi-etapa y ordenado cronológicamente (más antiguas primero).
      */
-    protected function buildCalendarPayload(int $year, int $month, string $mode = 'all'): array
+    protected function buildCalendarPayload(int $year, int $month, string $mode = 'all', string $scale = 'month'): array
     {
         $year = max(2000, min(2100, $year));
         $month = max(1, min(12, $month));
         $mode = $mode === 'gantt' ? 'gantt' : 'all';
+        if (!in_array($scale, ['month', 'quarter', 'half', 'year', 'all'], true)) {
+            $scale = 'month';
+        }
 
         $stageDefs = MaquilaOrderStageLog::stageDefinitions();
         $now = Carbon::now();
 
-        $monthStart = Carbon::create($year, $month, 1, 0, 0, 0);
-        $monthEnd = $monthStart->copy()->endOfMonth()->endOfDay();
-        $daysInMonth = $monthStart->daysInMonth;
-
         $query = MaquilaProductionOrder::with(['maquilador', 'items', 'stageLogs'])
-            ->orderByDesc('id');
+            ->orderBy('id');
 
         if ($mode === 'gantt') {
             $query->whereHas('stageLogs');
@@ -565,8 +627,7 @@ class ProduccionController extends Controller
         $yearStart = Carbon::create($year, 1, 1, 0, 0, 0);
         $yearEnd = Carbon::create($year, 12, 31, 23, 59, 59);
 
-        $ordersInMonth = [];
-
+        $entries = [];
         foreach ($allOrders as $order) {
             $entry = $this->buildOrderTimelineEntry($order, $stageDefs, $now, $mode === 'all');
             if ($entry === null || empty($entry['segments'])) {
@@ -576,7 +637,17 @@ class ProduccionController extends Controller
             $orderMin = Carbon::parse($entry['segments'][0]['start_iso']);
             $orderMax = Carbon::parse($entry['segments'][count($entry['segments']) - 1]['end_iso']);
 
-            // Registrar años disponibles (acotado para evitar años anómalos)
+            // Incluir también fecha_estimada_produccion en el rango cubierto por la orden
+            if (!empty($entry['fecha_estimada_produccion'])) {
+                $estDate = Carbon::createFromFormat('Y-m-d', $entry['fecha_estimada_produccion'])->startOfDay();
+                if ($estDate->lt($orderMin)) {
+                    $orderMin = $estDate->copy();
+                }
+                if ($estDate->gt($orderMax)) {
+                    $orderMax = $estDate->copy()->endOfDay();
+                }
+            }
+
             $startY = max(2000, min(2100, $orderMin->year));
             $endY = max(2000, min(2100, $orderMax->year));
             for ($y = $startY; $y <= $endY; $y++) {
@@ -592,24 +663,62 @@ class ProduccionController extends Controller
                 }
             }
 
-            // Incluir si se superpone al mes/año consultado
-            if ($orderMin->lte($monthEnd) && $orderMax->gte($monthStart)) {
-                $ordersInMonth[] = $entry;
-            }
+            $entries[] = [
+                'entry' => $entry,
+                'min' => $orderMin,
+                'max' => $orderMax,
+            ];
         }
 
         $availableYears = array_keys($yearsSet);
         sort($availableYears);
 
+        // Calcular ventana temporal según escala (1M, 3M, 6M, 1A, Multi-Año)
+        if ($scale === 'month') {
+            $rangeStart = Carbon::create($year, $month, 1, 0, 0, 0);
+            $rangeEnd = $rangeStart->copy()->endOfMonth()->endOfDay();
+        } elseif ($scale === 'quarter') {
+            $rangeStart = Carbon::create($year, $month, 1, 0, 0, 0);
+            $rangeEnd = $rangeStart->copy()->addMonths(2)->endOfMonth()->endOfDay();
+        } elseif ($scale === 'half') {
+            $rangeStart = Carbon::create($year, $month, 1, 0, 0, 0);
+            $rangeEnd = $rangeStart->copy()->addMonths(5)->endOfMonth()->endOfDay();
+        } elseif ($scale === 'year') {
+            $rangeStart = Carbon::create($year, 1, 1, 0, 0, 0);
+            $rangeEnd = Carbon::create($year, 12, 31, 23, 59, 59);
+        } else {
+            // 'all' => rango histórico completo (del primer año al último año disponible)
+            $minY = $availableYears[0] ?? $year;
+            $maxY = $availableYears[count($availableYears) - 1] ?? $year;
+            $rangeStart = Carbon::create($minY, 1, 1, 0, 0, 0);
+            $rangeEnd = Carbon::create($maxY, 12, 31, 23, 59, 59);
+        }
+
+        $ordersInRange = [];
+        foreach ($entries as $item) {
+            if ($item['min']->lte($rangeEnd) && $item['max']->gte($rangeStart)) {
+                $ordersInRange[] = $item['entry'];
+            }
+        }
+
+        // Ordenar SIEMPRE de más antiguas primero (arriba) a más recientes (abajo)
+        usort($ordersInRange, function ($a, $b) {
+            $cmp = ($a['sort_timestamp'] ?? 0) <=> ($b['sort_timestamp'] ?? 0);
+            return $cmp !== 0 ? $cmp : (($a['id'] ?? 0) <=> ($b['id'] ?? 0));
+        });
+
         return [
             'year' => $year,
             'month' => $month,
-            'days_in_month' => $daysInMonth,
+            'scale' => $scale,
+            'days_in_month' => Carbon::create($year, $month, 1)->daysInMonth,
+            'range_start' => $rangeStart->format('Y-m-d'),
+            'range_end' => $rangeEnd->format('Y-m-d'),
             'mode' => $mode,
             'available_years' => $availableYears,
             'month_counts' => $monthCounts,
-            'total_in_month' => count($ordersInMonth),
-            'orders' => $ordersInMonth,
+            'total_in_month' => count($ordersInRange),
+            'orders' => $ordersInRange,
         ];
     }
 
@@ -626,10 +735,11 @@ class ProduccionController extends Controller
         $initialYear = (int) $request->query('year', $now->year);
         $initialMonth = (int) $request->query('month', $now->month);
         $initialMode = $request->query('mode') === 'gantt' ? 'gantt' : 'all';
+        $initialScale = (string) $request->query('scale', 'month');
 
         $stageDefs = MaquilaOrderStageLog::stageDefinitions();
         $maquiladores = $this->getActiveMaquiladores();
-        $initialPayload = $this->buildCalendarPayload($initialYear, $initialMonth, $initialMode);
+        $initialPayload = $this->buildCalendarPayload($initialYear, $initialMonth, $initialMode, $initialScale);
 
         return view('produccion.calendario', compact(
             'stageDefs',
@@ -639,7 +749,7 @@ class ProduccionController extends Controller
     }
 
     /**
-     * API JSON: Datos del Calendario de Producción para cualquier año/mes/modo sin recargar página.
+     * API JSON: Datos del Calendario de Producción para cualquier año/mes/escala/modo sin recargar página.
      */
     public function calendarioData(Request $request)
     {
@@ -650,8 +760,9 @@ class ProduccionController extends Controller
         $year = (int) $request->query('year', $now->year);
         $month = (int) $request->query('month', $now->month);
         $mode = $request->query('mode') === 'gantt' ? 'gantt' : 'all';
+        $scale = (string) $request->query('scale', 'month');
 
-        return response()->json($this->buildCalendarPayload($year, $month, $mode));
+        return response()->json($this->buildCalendarPayload($year, $month, $mode, $scale));
     }
 
     /**
@@ -745,6 +856,7 @@ class ProduccionController extends Controller
 
         $validated = $request->validate([
             'fecha_planeacion' => 'required|date',
+            'fecha_estimada_produccion' => 'nullable|date',
             'producto_nombre' => 'required|string|max:255',
             'producto_id' => 'nullable|integer',
             'prioridad' => 'required|in:CRITICA,ALTA,MEDIA,BAJA',
@@ -769,6 +881,7 @@ class ProduccionController extends Controller
         try {
             $order = MaquilaProductionOrder::create([
                 'fecha_planeacion' => $validated['fecha_planeacion'],
+                'fecha_estimada_produccion' => $validated['fecha_estimada_produccion'] ?? null,
                 'fecha_creacion' => $validated['fecha_planeacion'],
                 'producto_nombre' => strtoupper(trim($validated['producto_nombre'])),
                 'producto_id' => $validated['producto_id'] ?? null,
@@ -807,6 +920,7 @@ class ProduccionController extends Controller
                     'estado' => 'PLANEADA',
                     'producto' => $order->producto_nombre,
                     'prioridad' => $order->prioridad,
+                    'fecha_estimada_produccion' => $validated['fecha_estimada_produccion'] ?? null,
                     'tamano_lote' => $order->tamano_lote . ' ' . $order->unidad_medida,
                 ]),
                 'ip_address' => $request->ip(),

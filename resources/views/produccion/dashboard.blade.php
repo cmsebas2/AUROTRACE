@@ -47,8 +47,34 @@
         </div>
     </div>
 
-    <!-- Bloque 1: KPIs Globales de Producción -->
-    <div class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-3.5">
+    <!-- Bloque 1: KPIs Globales de Producción (Filtrables por Año o Todo) -->
+    <div class="space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div class="flex items-center gap-2">
+                <span class="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                    <i class="fas fa-chart-bar text-cyan-600 mr-1"></i>
+                    Indicadores de Producción:
+                </span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase {{ ($kpiYear ?? 'all') === 'all' ? 'bg-slate-900 text-cyan-300' : 'bg-cyan-100 text-cyan-900 border border-cyan-200' }}">
+                    {{ ($kpiYear ?? 'all') === 'all' ? 'Todo el Histórico' : 'Año ' . $kpiYear }}
+                </span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5">
+                <a href="{{ route('produccion.dashboard', ['kpi_year' => 'all']) }}"
+                   class="px-2.5 py-1 rounded-lg text-[11px] font-black transition-all {{ ($kpiYear ?? 'all') === 'all' ? 'bg-slate-900 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100' }}">
+                    Todo
+                </a>
+                @foreach(($availableKpiYears ?? [now()->year]) as $yr)
+                    <a href="{{ route('produccion.dashboard', ['kpi_year' => $yr]) }}"
+                       class="px-2.5 py-1 rounded-lg text-[11px] font-mono font-black transition-all {{ (string)($kpiYear ?? 'all') === (string)$yr ? 'bg-cyan-600 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-cyan-50 hover:text-cyan-800' }}">
+                        {{ $yr }}
+                    </a>
+                @endforeach
+            </div>
+        </div>
+
+        <div class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-3.5">
         <a href="{{ route('produccion.planeacion') }}" class="card-3d p-4 bg-white border border-indigo-100 hover:border-indigo-300">
             <div class="flex items-center justify-between mb-1.5">
                 <span class="text-[10px] font-black uppercase tracking-wider text-indigo-600">Planeadas</span>
@@ -119,6 +145,7 @@
             </div>
             <p class="font-display text-2xl font-black text-white">{{ number_format($kpis['avg_yield'], 1) }}%</p>
             <p class="text-[10px] text-slate-400 font-semibold mt-0.5">Total órdenes: {{ $kpis['total_general'] }}</p>
+        </div>
         </div>
     </div>
 

@@ -25,6 +25,7 @@ class MaquilaProductionOrder extends Model
         'tipo_producto',
         'maquilador_id',
         'fecha_planeacion',
+        'fecha_estimada_produccion',
         'prioridad',
         'fecha_paso_generacion',
         'fecha_creacion',
@@ -59,6 +60,7 @@ class MaquilaProductionOrder extends Model
 
     protected $casts = [
         'fecha_planeacion' => 'date',
+        'fecha_estimada_produccion' => 'date',
         'fecha_paso_generacion' => 'datetime',
         'fecha_creacion' => 'date',
         'fecha_envio_maquila' => 'date',

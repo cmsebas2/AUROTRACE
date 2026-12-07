@@ -122,6 +122,17 @@
                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10 text-xs font-bold text-slate-800">
                     </div>
 
+                    <!-- 1B. Fecha Estimada de Producción -->
+                    <div>
+                        <label class="block text-xs font-black text-teal-800 uppercase tracking-wider mb-1.5 flex items-center gap-1">
+                            <i class="fas fa-calendar-check text-teal-600 text-[11px]"></i>
+                            <span>Fecha Est. Producción</span>
+                        </label>
+                        <input type="date" name="fecha_estimada_produccion" value="{{ old('fecha_estimada_produccion') }}"
+                               class="w-full px-3.5 py-2.5 rounded-xl border border-teal-300 bg-teal-50/30 focus:border-teal-500 focus:ring-4 focus:ring-teal-500/10 text-xs font-bold text-slate-800">
+                        <p class="text-[10px] text-teal-700 font-semibold mt-1">Se refleja como hito en el Calendario</p>
+                    </div>
+
                     <!-- 2. Prioridad -->
                     <div>
                         <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-1.5">
@@ -137,7 +148,7 @@
                     </div>
 
                     <!-- 3. Producto a Planificar -->
-                    <div class="sm:col-span-2">
+                    <div>
                         <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-1.5">
                             Producto a Planificar <span class="text-red-500">*</span>
                         </label>
@@ -373,7 +384,7 @@
             <table class="min-w-full divide-y divide-slate-200 text-left">
                 <thead class="bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider">
                     <tr>
-                        <th class="px-4 py-3.5">Fecha Plan.</th>
+                        <th class="px-4 py-3.5">Fecha Plan. / Est. Prod.</th>
                         <th class="px-4 py-3.5">Prioridad</th>
                         <th class="px-4 py-3.5">Producto & Forma Farmacéutica</th>
                         <th class="px-4 py-3.5">Maquilador</th>
@@ -388,7 +399,13 @@
                     @forelse($ordenesPlaneadas as $ord)
                         <tr class="hover:bg-indigo-50/30 transition-colors">
                             <td class="px-4 py-3.5 whitespace-nowrap font-mono font-bold text-slate-700">
-                                {{ $ord->fecha_planeacion ? $ord->fecha_planeacion->format('Y-m-d') : ($ord->fecha_creacion ? $ord->fecha_creacion->format('Y-m-d') : '—') }}
+                                <div>{{ $ord->fecha_planeacion ? $ord->fecha_planeacion->format('Y-m-d') : ($ord->fecha_creacion ? $ord->fecha_creacion->format('Y-m-d') : '—') }}</div>
+                                @if($ord->fecha_estimada_produccion)
+                                    <div class="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-black" title="Fecha Estimada de Producción">
+                                        <i class="fas fa-calendar-check mr-1 text-[9px]"></i>
+                                        Est: {{ $ord->fecha_estimada_produccion->format('Y-m-d') }}
+                                    </div>
+                                @endif
                             </td>
                             <td class="px-4 py-3.5 whitespace-nowrap">
                                 <span class="px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border {{ $ord->prioridad_badge_class }}">
