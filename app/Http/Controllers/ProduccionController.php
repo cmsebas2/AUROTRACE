@@ -450,8 +450,9 @@ class ProduccionController extends Controller
             AuditLog::create([
                 'user_id' => Auth::id(),
                 'action' => 'CREACION_PLANEACION_PRODUCCION',
-                'auditable_type' => MaquilaProductionOrder::class,
-                'auditable_id' => $order->id,
+                'model_type' => MaquilaProductionOrder::class,
+                'model_id' => $order->id,
+                'reason' => substr("Creación de Planeación #{$order->id} ({$order->producto_nombre}, Prioridad: {$order->prioridad}, Lote: {$order->tamano_lote} {$order->unidad_medida}).", 0, 250),
                 'new_values' => json_encode([
                     'estado' => 'PLANEADA',
                     'producto' => $order->producto_nombre,
@@ -459,7 +460,6 @@ class ProduccionController extends Controller
                     'tamano_lote' => $order->tamano_lote . ' ' . $order->unidad_medida,
                 ]),
                 'ip_address' => $request->ip(),
-                'user_agent' => $request->userAgent(),
             ]);
 
             DB::commit();
@@ -494,12 +494,12 @@ class ProduccionController extends Controller
         AuditLog::create([
             'user_id' => Auth::id(),
             'action' => 'PASE_A_GENERACION_OP',
-            'auditable_type' => MaquilaProductionOrder::class,
-            'auditable_id' => $order->id,
+            'model_type' => MaquilaProductionOrder::class,
+            'model_id' => $order->id,
+            'reason' => substr("Orden planeada #{$order->id} ({$order->producto_nombre}) enviada a Generación.", 0, 250),
             'old_values' => json_encode(['estado' => 'PLANEADA']),
             'new_values' => json_encode(['estado' => 'POR GENERAR']),
             'ip_address' => $request->ip(),
-            'user_agent' => $request->userAgent(),
         ]);
 
         return redirect()->route('produccion.generacion')
@@ -522,11 +522,11 @@ class ProduccionController extends Controller
         AuditLog::create([
             'user_id' => Auth::id(),
             'action' => 'ELIMINACION_PLANEACION',
-            'auditable_type' => MaquilaProductionOrder::class,
-            'auditable_id' => $order->id,
+            'model_type' => MaquilaProductionOrder::class,
+            'model_id' => $order->id,
+            'reason' => substr("Eliminación de orden planeada #{$order->id} ({$nombre}).", 0, 250),
             'old_values' => json_encode(['estado' => $order->estado, 'producto' => $nombre]),
             'ip_address' => $request->ip(),
-            'user_agent' => $request->userAgent(),
         ]);
 
         $order->items()->delete();
@@ -616,12 +616,12 @@ class ProduccionController extends Controller
         AuditLog::create([
             'user_id' => Auth::id(),
             'action' => 'DEVOLUCION_A_PLANEACION',
-            'auditable_type' => MaquilaProductionOrder::class,
-            'auditable_id' => $order->id,
+            'model_type' => MaquilaProductionOrder::class,
+            'model_id' => $order->id,
+            'reason' => substr("Orden #{$order->id} ({$order->producto_nombre}) devuelta de Generación a Planeación.", 0, 250),
             'old_values' => json_encode(['estado' => 'POR GENERAR']),
             'new_values' => json_encode(['estado' => 'PLANEADA']),
             'ip_address' => $request->ip(),
-            'user_agent' => $request->userAgent(),
         ]);
 
         return back()->with('success', "La orden #{$order->id} fue devuelta a Planeación.");
@@ -697,8 +697,9 @@ class ProduccionController extends Controller
             AuditLog::create([
                 'user_id' => Auth::id(),
                 'action' => 'GENERACION_OP_DESDE_PLANEACION',
-                'auditable_type' => MaquilaProductionOrder::class,
-                'auditable_id' => $order->id,
+                'model_type' => MaquilaProductionOrder::class,
+                'model_id' => $order->id,
+                'reason' => substr("Generación oficial de OP {$opUpper} (ODM: {$odmUpper}, Lote: {$loteUpper}) desde módulo Generación.", 0, 250),
                 'old_values' => json_encode(['estado' => 'POR GENERAR']),
                 'new_values' => json_encode([
                     'estado' => 'OP CREADA',
@@ -707,7 +708,6 @@ class ProduccionController extends Controller
                     'lote' => $loteUpper,
                 ]),
                 'ip_address' => $request->ip(),
-                'user_agent' => $request->userAgent(),
             ]);
 
             Cache::forget('maquila_dashboard_kpis_v1');
