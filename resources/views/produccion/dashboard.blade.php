@@ -307,10 +307,10 @@
                                                  class="absolute top-0 bottom-0 w-0.5 bg-red-500/70 z-10 pointer-events-none"
                                                  title="Hoy"></div>
 
-                                            <!-- Segmentos de Etapa con su color histórico -->
+                                            <!-- Segmentos de Etapa con su color histórico (orden estricto sin solapamiento) -->
                                             <div class="relative w-full h-7 bg-slate-100/70 rounded-lg overflow-hidden border border-slate-200/70">
-                                                <template x-for="(seg, si) in visibleSegments(order)" :key="si">
-                                                    <div :style="segmentStyle(seg)"
+                                                <template x-for="(seg, si) in layoutSegments(order)" :key="si">
+                                                    <div :style="seg._style"
                                                          class="absolute top-0 bottom-0 flex items-center justify-center text-[9px] font-black text-white px-1 truncate cursor-pointer transition-opacity hover:opacity-90 border-r border-white/40"
                                                          :title="seg.label + ': ' + seg.start_date + ' → ' + (seg.is_active ? 'Actual' : seg.end_date) + ' (' + seg.days + ' día(s) / ' + seg.hours + 'h)'"
                                                          @click="selectedSegmentDetail = { order: order, segment: seg }">
@@ -667,23 +667,29 @@ function produccionGanttApp() {
             return ((Date.now() - startMs) / span) * 100;
         },
 
-        segmentStyle(seg) {
+        layoutSegments(order) {
+            const segs = this.visibleSegments(order);
             const { startMs, endMs } = this.dateRange();
             const span = Math.max(1, endMs - startMs);
-            let sMs = new Date(seg.start_iso).getTime();
-            let eMs = new Date(seg.end_iso).getTime();
+            const minWidth = 2.8;
+            let cursorRight = 0;
 
-            // Garantizar visibilidad mínima para etapas recientes del mismo día
-            if (eMs <= sMs + 3600000) {
-                eMs = sMs + Math.max(span * 0.035, 43200000);
-            }
+            return segs.map((seg, idx) => {
+                const sMs = new Date(seg.start_iso).getTime();
+                const eMs = new Date(seg.end_iso).getTime();
+                const rawLeft = ((Math.max(startMs, Math.min(endMs, sMs)) - startMs) / span) * 100;
+                const rawRight = ((Math.max(startMs, Math.min(endMs, eMs)) - startMs) / span) * 100;
 
-            const clampedStart = Math.max(startMs, Math.min(endMs, sMs));
-            const clampedEnd = Math.max(startMs, Math.min(endMs, eMs));
-            const leftPct = ((clampedStart - startMs) / span) * 100;
-            const widthPct = Math.max(2.5, ((clampedEnd - clampedStart) / span) * 100);
+                const leftPct = idx === 0 ? rawLeft : Math.max(rawLeft, cursorRight);
+                const naturalWidth = Math.max(0, rawRight - leftPct);
+                const widthPct = Math.min(Math.max(0, 100 - leftPct), Math.max(minWidth, naturalWidth));
+                cursorRight = leftPct + widthPct;
 
-            return `left:${leftPct.toFixed(2)}%; width:${Math.min(100 - leftPct, widthPct).toFixed(2)}%; background-color:${seg.color};`;
+                return {
+                    ...seg,
+                    _style: `left:${leftPct.toFixed(2)}%; width:${widthPct.toFixed(2)}%; background-color:${seg.color};`
+                };
+            });
         }
     };
 }

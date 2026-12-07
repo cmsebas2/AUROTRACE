@@ -126,7 +126,7 @@ class MaquilaProductionOrder extends Model
 
     public function stageLogs()
     {
-        return $this->hasMany(MaquilaOrderStageLog::class, 'maquila_production_order_id')->orderBy('started_at', 'asc');
+        return $this->hasMany(MaquilaOrderStageLog::class, 'maquila_production_order_id')->orderBy('id', 'asc');
     }
 
     /**

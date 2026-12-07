@@ -192,8 +192,9 @@ class ProduccionController extends Controller
         $ganttData = [];
 
         foreach ($ganttOrders as $order) {
-            $segments = [];
-            foreach ($order->stageLogs as $log) {
+            // 1. Extraer cada etapa en estricto orden de flujo (id ASC: Planeada -> En Generación -> OP Creada -> ...)
+            $rawStages = [];
+            foreach ($order->stageLogs->sortBy('id')->values() as $log) {
                 $stageKey = MaquilaOrderStageLog::canonicalStage($log->estado);
                 $start = Carbon::parse($log->started_at);
 
@@ -212,7 +213,33 @@ class ProduccionController extends Controller
                     $start = Carbon::parse($order->fecha_liberacion_br)->startOfDay();
                 }
 
-                $end = $log->ended_at ? Carbon::parse($log->ended_at) : $now;
+                $rawStages[] = [
+                    'stage' => $stageKey,
+                    'start' => $start,
+                    'is_active' => is_null($log->ended_at),
+                ];
+            }
+
+            if (empty($rawStages)) {
+                continue;
+            }
+
+            // 2. Garantizar orden monotónico hacia atrás si el usuario digitó una fecha retroactiva
+            //    (ej: planeó hoy pero digitó fecha_creacion de OP de un día anterior)
+            for ($i = count($rawStages) - 2; $i >= 0; $i--) {
+                if ($rawStages[$i]['start']->gt($rawStages[$i + 1]['start'])) {
+                    $rawStages[$i]['start'] = $rawStages[$i + 1]['start']->copy();
+                }
+            }
+
+            // 3. Encadenar segmentos contiguos (end[i] = start[i+1], último = ahora)
+            $segments = [];
+            $totalStages = count($rawStages);
+            for ($i = 0; $i < $totalStages; $i++) {
+                $stageKey = $rawStages[$i]['stage'];
+                $start = $rawStages[$i]['start'];
+                $isLast = ($i === $totalStages - 1);
+                $end = $isLast ? $now->copy() : $rawStages[$i + 1]['start']->copy();
                 if ($end->lt($start)) {
                     $end = $start->copy();
                 }
@@ -228,7 +255,7 @@ class ProduccionController extends Controller
                     'end_date' => $end->format('Y-m-d'),
                     'start_iso' => $start->toIso8601String(),
                     'end_iso' => $end->toIso8601String(),
-                    'is_active' => is_null($log->ended_at),
+                    'is_active' => $isLast && $rawStages[$i]['is_active'],
                     'days' => $durationDays,
                     'hours' => $durationHours,
                 ];
