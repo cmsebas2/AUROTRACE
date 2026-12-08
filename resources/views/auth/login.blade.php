@@ -17,7 +17,7 @@
     <div class="bg-gradient-to-b from-slate-50 to-white pt-8 pb-6 px-8 text-center border-b border-slate-100 flex flex-col items-center relative">
         <!-- Brand Logo in 3D Container -->
         <div class="p-3 bg-white rounded-2xl shadow-[0_8px_20px_-4px_rgba(0,0,0,0.08),inset_0_1px_0_rgba(255,255,255,1)] border border-slate-100 mb-3 transform hover:scale-105 transition-transform duration-300">
-            <img src="{{ asset('img/logo.png') }}" alt="Aurofarma Logo" class="h-12 object-contain">
+            <img src="{{ asset('img/logo.png') }}" alt="Aurofarma Logo" fetchpriority="high" decoding="async" class="h-12 object-contain">
         </div>
 
         <div class="flex items-center space-x-2 mt-1">

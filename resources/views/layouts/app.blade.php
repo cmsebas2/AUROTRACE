@@ -7,137 +7,70 @@
     <title>{{ config('app.name', 'AuroTrace') }} | @yield('header_title', 'EBR / MES')</title>
     <link rel="icon" type="image/png" sizes="32x32" href="{{ asset('favicon.png') }}">
 
-    <!-- Google Fonts: Plus Jakarta Sans & Outfit (Referencia Aurofarma Oficial) -->
+    <!-- Preconnect / DNS Prefetch para CDNs externos -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+    <link rel="dns-prefetch" href="https://cdnjs.cloudflare.com">
+    <link rel="dns-prefetch" href="https://cdn.tailwindcss.com">
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Outfit:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 
     <!-- FontAwesome 6 (Asíncrono para eliminar bloqueo de renderizado) -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"></noscript>
 
-    <!-- Tailwind CSS (Using CDN) -->
-    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Tailwind CSS: Vite compilado cuando USE_VITE_ASSETS=true (tras npm run build); fallback seguro a CDN en Vercel -->
+    @if(filter_var(env('USE_VITE_ASSETS', false), FILTER_VALIDATE_BOOLEAN) && file_exists(public_path('build/manifest.json')))
+        @vite(['resources/css/app.css', 'resources/js/app.js'])
+    @else
+        <script src="https://cdn.tailwindcss.com"></script>
+        <script>
+            tailwind.config = {
+                theme: {
+                    extend: {
+                        fontFamily: {
+                            sans: ['"Plus Jakarta Sans"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+                            display: ['"Outfit"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+                        },
+                        colors: {
+                            aurofarma: {
+                                DEFAULT: '#005889',     // Azul Corporativo
+                                dark: '#003B5C',        // Azul Profundo
+                                navy: '#0A2540',        // Navy Industrial
+                                blue: '#048ABF',        // Azul Aurofarma
+                                cyan: '#06B6D4',        // Cyan Tecnológico
+                                teal: '#0891B2',        // Teal
+                                green: '#028838',       // Verde BPM / Calidad
+                                red: '#DE2021',         // Rojo Alerta / Desvíos
+                                orange: '#F28E13',      // Naranja
+                                gold: '#FBBF24',        // Amarillo Vitaminas
+                                amber: '#f59e0b',
+                                slate: '#0F172A',       // Base Dark
+                                surface: '#F8FAFC',     // Fondo paneles
+                            }
+                        },
+                        boxShadow: {
+                            '3d-card': '0 12px 30px -10px rgba(15, 23, 42, 0.08), 0 4px 12px -2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+                            '3d-card-hover': '0 25px 45px -12px rgba(6, 182, 212, 0.18), 0 10px 20px -5px rgba(0, 88, 137, 0.12), inset 0 1px 0 rgba(255, 255, 255, 1)',
+                            '3d-badge': '0 2px 6px -1px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.4)',
+                            '3d-button': '0 10px 20px -5px rgba(0, 88, 137, 0.4), 0 4px 6px -2px rgba(6, 182, 212, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.3)',
+                            '3d-cyan': '0 12px 25px -8px rgba(6, 182, 212, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.35)',
+                            '3d-dark': '0 20px 40px -15px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+                            'inner-glow': 'inset 0 1px 2px rgba(255, 255, 255, 0.2), inset 0 -1px 2px rgba(0, 0, 0, 0.1)',
+                        }
+                    }
+                }
+            }
+        </script>
+        <link rel="stylesheet" href="{{ asset('css/aurotrace-theme.css') }}?v=20261208">
+    @endif
+
     <!-- Axios (Defer) -->
     <script defer src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
     <!-- SweetAlert2 (Defer) -->
     <script defer src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <!-- Alpine.js (Defer) -->
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
-
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    fontFamily: {
-                        sans: ['"Plus Jakarta Sans"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-                        display: ['"Outfit"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-                    },
-                    colors: {
-                        aurofarma: {
-                            DEFAULT: '#005889',     // Azul Corporativo
-                            dark: '#003B5C',        // Azul Profundo
-                            navy: '#0A2540',        // Navy Industrial
-                            blue: '#048ABF',        // Azul Aurofarma
-                            cyan: '#06B6D4',        // Cyan Tecnológico
-                            teal: '#0891B2',        // Teal
-                            green: '#028838',       // Verde BPM / Calidad
-                            red: '#DE2021',         // Rojo Alerta / Desvíos
-                            orange: '#F28E13',      // Naranja
-                            gold: '#FBBF24',        // Amarillo Vitaminas
-                            amber: '#f59e0b',
-                            slate: '#0F172A',       // Base Dark
-                            surface: '#F8FAFC',     // Fondo paneles
-                        }
-                    },
-                    boxShadow: {
-                        '3d-card': '0 12px 30px -10px rgba(15, 23, 42, 0.08), 0 4px 12px -2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
-                        '3d-card-hover': '0 25px 45px -12px rgba(6, 182, 212, 0.18), 0 10px 20px -5px rgba(0, 88, 137, 0.12), inset 0 1px 0 rgba(255, 255, 255, 1)',
-                        '3d-badge': '0 2px 6px -1px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.4)',
-                        '3d-button': '0 10px 20px -5px rgba(0, 88, 137, 0.4), 0 4px 6px -2px rgba(6, 182, 212, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.3)',
-                        '3d-cyan': '0 12px 25px -8px rgba(6, 182, 212, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.35)',
-                        '3d-dark': '0 20px 40px -15px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
-                        'inner-glow': 'inset 0 1px 2px rgba(255, 255, 255, 0.2), inset 0 -1px 2px rgba(0, 0, 0, 0.1)',
-                    }
-                }
-            }
-        }
-    </script>
-
-    <style>
-        [x-cloak] {
-            display: none !important;
-        }
-
-        /* Aurofarma Custom 3D & Utility Tokens */
-        body {
-            font-family: 'Plus Jakarta Sans', sans-serif;
-            -webkit-font-smoothing: antialiased;
-        }
-        .font-display {
-            font-family: 'Outfit', sans-serif;
-        }
-        
-        /* 3D Glass Layer */
-        .glass-dark {
-            background: linear-gradient(180deg, rgba(15, 23, 42, 0.97) 0%, rgba(10, 17, 34, 0.98) 100%);
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
-            border-right: 1px solid rgba(255, 255, 255, 0.07);
-        }
-
-        .glass-header {
-            background: rgba(255, 255, 255, 0.88);
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
-            border-bottom: 1px solid rgba(226, 232, 240, 0.8);
-        }
-
-        .card-3d {
-            background: #FFFFFF;
-            border-radius: 1.25rem;
-            box-shadow: 0 12px 30px -10px rgba(15, 23, 42, 0.06), 0 4px 10px -2px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.95);
-            border: 1px solid rgba(226, 232, 240, 0.8);
-            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-        }
-
-        .card-3d:hover {
-            transform: translateY(-3px);
-            box-shadow: 0 20px 40px -12px rgba(0, 88, 137, 0.12), 0 8px 16px -4px rgba(6, 182, 212, 0.08), inset 0 1px 0 rgba(255, 255, 255, 1);
-            border-color: rgba(6, 182, 212, 0.3);
-        }
-
-        /* 4-Color Aurofarma Shimmer Bar */
-        .aurofarma-bar {
-            height: 4px;
-            width: 100%;
-            display: flex;
-            background: linear-gradient(90deg, #06B6D4 0%, #005889 25%, #DE2021 50%, #F28E13 75%, #028838 100%);
-            box-shadow: 0 2px 8px rgba(6, 182, 212, 0.4);
-        }
-
-        /* Custom Scrollbars */
-        ::-webkit-scrollbar {
-            width: 6px;
-            height: 6px;
-        }
-        ::-webkit-scrollbar-track {
-            background: transparent;
-        }
-        ::-webkit-scrollbar-thumb {
-            background: #CBD5E1;
-            border-radius: 9999px;
-        }
-        ::-webkit-scrollbar-thumb:hover {
-            background: #94A3B8;
-        }
-        .dark-scroll::-webkit-scrollbar-thumb {
-            background: #334155;
-        }
-        .dark-scroll::-webkit-scrollbar-thumb:hover {
-            background: #475569;
-        }
-    </style>
 
     @yield('styles')
     @stack('styles')
@@ -166,7 +99,7 @@
                 <!-- Brand Header -->
                 <div class="p-6 border-b border-slate-800/80 flex flex-col items-center justify-center relative">
                     <div class="flex items-center justify-center bg-white/5 p-3 rounded-2xl border border-white/10 shadow-inner w-full">
-                        <img src="{{ asset('img/logo.png') }}" alt="Aurofarma Logo" class="h-10 object-contain drop-shadow-[0_4px_8px_rgba(0,0,0,0.4)]">
+                        <img src="{{ asset('img/logo.png') }}" alt="Aurofarma Logo" fetchpriority="high" decoding="async" class="h-10 object-contain drop-shadow-[0_4px_8px_rgba(0,0,0,0.4)]">
                     </div>
                     
                     <div class="mt-3 flex items-center justify-between w-full px-1">

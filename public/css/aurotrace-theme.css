@@ -1,0 +1,83 @@
+/* ==========================================================================
+   AUROTRACE ERP — Estilos de Tema Corporativo (Cacheable vía Vercel Static)
+   Extraído de layouts/app.blade.php para reducir el payload HTML por request
+   ========================================================================== */
+
+[x-cloak] {
+    display: none !important;
+}
+
+/* Aurofarma Custom 3D & Utility Tokens */
+body {
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+    font-family: 'Outfit', sans-serif;
+}
+
+/* 3D Glass Layer */
+.glass-dark {
+    background: linear-gradient(180deg, rgba(15, 23, 42, 0.97) 0%, rgba(10, 17, 34, 0.98) 100%);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-right: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.glass-header {
+    background: rgba(255, 255, 255, 0.88);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid rgba(226, 232, 240, 0.8);
+}
+
+.card-3d {
+    background: #FFFFFF;
+    border-radius: 1.25rem;
+    box-shadow: 0 12px 30px -10px rgba(15, 23, 42, 0.06), 0 4px 10px -2px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    border: 1px solid rgba(226, 232, 240, 0.8);
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.card-3d:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 20px 40px -12px rgba(0, 88, 137, 0.12), 0 8px 16px -4px rgba(6, 182, 212, 0.08), inset 0 1px 0 rgba(255, 255, 255, 1);
+    border-color: rgba(6, 182, 212, 0.3);
+}
+
+/* 4-Color Aurofarma Shimmer Bar */
+.aurofarma-bar {
+    height: 4px;
+    width: 100%;
+    display: flex;
+    background: linear-gradient(90deg, #06B6D4 0%, #005889 25%, #DE2021 50%, #F28E13 75%, #028838 100%);
+    box-shadow: 0 2px 8px rgba(6, 182, 212, 0.4);
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #CBD5E1;
+    border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: #94A3B8;
+}
+
+.dark-scroll::-webkit-scrollbar-thumb {
+    background: #334155;
+}
+
+.dark-scroll::-webkit-scrollbar-thumb:hover {
+    background: #475569;
+}

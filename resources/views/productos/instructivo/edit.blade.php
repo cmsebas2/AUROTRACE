@@ -39,7 +39,7 @@
                         INSTRUCTIVO DE FABRICACIÓN, ENVASE Y EMPAQUE
                     </td>
                     <td rowspan="4" class="text-center p-2" style="width: 25%;">
-                        <img src="{{ asset('img/logo.png') }}" alt="AUROFARMA" style="max-height: 60px;" class="mx-auto grayscale opacity-80 mix-blend-multiply">
+                        <img src="{{ asset('img/logo.png') }}" alt="AUROFARMA" decoding="async" style="max-height: 60px;" class="mx-auto grayscale opacity-80 mix-blend-multiply">
                     </td>
                 </tr>
                 <tr>
@@ -270,7 +270,6 @@
 </template>
 
 @push('scripts')
-<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script>
     let stepCount = {{ max(1, $plan->steps->count()) }};
 

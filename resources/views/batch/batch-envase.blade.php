@@ -3,7 +3,6 @@
 @section('header_title', 'Formatos - Envase (A3PPR0010)')
 
 @push('styles')
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <style>
     .tabla-auro { width: 100%; border-collapse: collapse; border: 2px solid black; }
     .tabla-auro td, .tabla-auro th { border: 2px solid black; padding: 8px; color: black !important; font-size: 13px; }
@@ -301,6 +300,7 @@
 @endsection
 
 @push('scripts')
+<script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 <script>
     const WEIGHT_DECLARADO = {{ $pesoDeclarado }};
     const OPTIMO = {{ $optimo }};

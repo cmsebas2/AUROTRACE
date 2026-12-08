@@ -471,7 +471,7 @@
                 <div class="flex items-center gap-3.5 w-full sm:w-auto">
                     <div class="w-14 h-14 rounded-xl bg-slate-100 border border-dashed border-slate-300 flex items-center justify-center overflow-hidden shrink-0">
                         <template x-if="imagePreview">
-                            <img :src="imagePreview" alt="Preview" class="w-full h-full object-contain p-1 bg-white">
+                            <img :src="imagePreview" alt="Preview" loading="lazy" decoding="async" class="w-full h-full object-contain p-1 bg-white">
                         </template>
                         <template x-if="!imagePreview">
                             <i class="fa-solid fa-image text-slate-400 text-lg"></i>

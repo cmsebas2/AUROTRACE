@@ -499,7 +499,7 @@
     .animate-bounce-subtle { animation: bounce-subtle 3s infinite; }
     @keyframes bounce-subtle { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
     
-    .shadow-3xl { shadow: 0 35px 60px -15px rgba(0, 0, 0, 0.3); }
+    .shadow-3xl { box-shadow: 0 35px 60px -15px rgba(0, 0, 0, 0.3); }
     .custom-scrollbar::-webkit-scrollbar { width: 5px; }
     .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
     .custom-scrollbar::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }

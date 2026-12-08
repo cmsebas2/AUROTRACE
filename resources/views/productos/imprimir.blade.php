@@ -4,12 +4,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Ficha Técnica - {{ $product['name'] }}</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="dns-prefetch" href="https://cdn.tailwindcss.com">
+    @if(filter_var(env('USE_VITE_ASSETS', false), FILTER_VALIDATE_BOOLEAN) && file_exists(public_path('build/manifest.json')))
+        @vite(['resources/css/app.css'])
+    @else
+        <script src="https://cdn.tailwindcss.com"></script>
+    @endif
     <style>
         @media print {
             .no-print { display: none; }
             body { padding: 0; margin: 0; background: white; }
-            .print-container { width: 100%; border: none; shadow: none; margin: 0; padding: 0; }
+            .print-container { width: 100%; border: none; box-shadow: none; margin: 0; padding: 0; }
         }
         body { background-color: #f3f4f6; font-family: 'Inter', sans-serif; }
     </style>
