@@ -58,20 +58,45 @@ $app = Application::configure(basePath: dirname(__DIR__))
                 return null;
             }
 
+            // Registrar el error completo en los logs del servidor (stderr en Vercel)
+            try {
+                \Illuminate\Support\Facades\Log::error('AUROTRACE Unhandled Exception: ' . $e->getMessage(), [
+                    'exception' => get_class($e),
+                    'file'      => $e->getFile(),
+                    'line'      => $e->getLine(),
+                    'url'       => $request->fullUrl(),
+                ]);
+            } catch (\Throwable $logError) {
+                // Evitar fallos secundarios si el canal de log no está disponible
+            }
+
+            $isDebug = (bool) config('app.debug', false);
+
             // Si la petición viene de JavaScript (AJAX / Fetch / Axios), respondemos en formato JSON
-            // para que la interfaz pueda mostrar la alerta sin romperse.
             if ($request->expectsJson() || $request->ajax()) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Error interno del servidor: ' . $e->getMessage(),
+                    'message' => $isDebug
+                        ? 'Error interno del servidor: ' . $e->getMessage()
+                        : 'Ocurrió un error interno en el servidor. Intente nuevamente o contacte al administrador.',
                 ], 500);
             }
 
-            // Respuesta HTML diagnóstica para errores críticos inesperados
-            $html = "<h2>AUROTRACE - Error del Sistema</h2>"
-                  . "<p><strong>Mensaje:</strong> " . htmlspecialchars($e->getMessage(), ENT_QUOTES, 'UTF-8') . "</p>"
-                  . "<p><strong>Archivo:</strong> " . htmlspecialchars($e->getFile(), ENT_QUOTES, 'UTF-8') . " (Línea " . $e->getLine() . ")</p>"
-                  . "<pre style='background:#f4f4f4;padding:15px;border-radius:5px;overflow:auto;'>" . htmlspecialchars($e->getTraceAsString(), ENT_QUOTES, 'UTF-8') . "</pre>";
+            // En modo debug mostrar diagnóstico detallado; en producción ocultar trazas y rutas internas
+            if ($isDebug) {
+                $html = "<h2>AUROTRACE - Error del Sistema</h2>"
+                      . "<p><strong>Mensaje:</strong> " . htmlspecialchars($e->getMessage(), ENT_QUOTES, 'UTF-8') . "</p>"
+                      . "<p><strong>Archivo:</strong> " . htmlspecialchars($e->getFile(), ENT_QUOTES, 'UTF-8') . " (Línea " . $e->getLine() . ")</p>"
+                      . "<pre style='background:#f4f4f4;padding:15px;border-radius:5px;overflow:auto;'>" . htmlspecialchars($e->getTraceAsString(), ENT_QUOTES, 'UTF-8') . "</pre>";
+            } else {
+                $html = '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>AUROTRACE - Error del Sistema</title></head>'
+                      . '<body style="font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;">'
+                      . '<div style="max-width:480px;background:#fff;padding:32px;border-radius:16px;box-shadow:0 10px 30px rgba(15,23,42,.08);text-align:center;">'
+                      . '<h2 style="margin:0 0 12px;color:#0A2540;">AUROTRACE ERP</h2>'
+                      . '<p style="margin:0 0 18px;color:#475569;font-size:14px;">Ocurrió un error interno al procesar la solicitud. El incidente ha sido registrado para revisión técnica.</p>'
+                      . '<a href="/dashboard" style="display:inline-block;padding:10px 20px;background:#005889;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;font-size:13px;">Volver al Panel</a>'
+                      . '</div></body></html>';
+            }
 
             return response($html, 500)->header('Content-Type', 'text/html; charset=utf-8');
         });

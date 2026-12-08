@@ -7,10 +7,11 @@ use App\Models\Product;
 use App\Models\ProductManufacturingPlan;
 use App\Models\FormulaIngredient;
 use App\Models\Item;
+use App\Models\Maquilador;
 use App\Models\ProductionOrder;
 use App\Models\Dispensing;
 use App\Models\DispensingDetail;
-use App\Data\MasterItemsCatalog;
+use App\Services\ItemLookupService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -36,6 +37,10 @@ use Illuminate\Support\Facades\Schema;
  */
 class ProductController extends Controller
 {
+    public function __construct(protected ItemLookupService $itemLookupService)
+    {
+    }
+
     /**
      * EBR Master Builder: Mostrar formulario de edición del Instructivo Maestro.
      */
@@ -576,56 +581,12 @@ class ProductController extends Controller
     }
 
     /**
-     * API de autocompletado de ítems por código (consulta catálogo maestro y tabla `items`).
+     * API de autocompletado de ítems por código (delegado a `ItemLookupService`).
      */
     public function apiGetItem($codigo)
     {
-        $code = strtoupper(trim((string) $codigo));
-
-        $exactDesc = MasterItemsCatalog::find($code);
-        if ($exactDesc !== null) {
-            return response()->json([
-                'success'      => true,
-                'codigo'       => $code,
-                'name'         => $exactDesc,
-                'description'  => $exactDesc,
-                'ext_1_detail' => '',
-                'unit'         => 'UND',
-            ]);
-        }
-
-        // Búsqueda exacta aprovechando el índice UNIQUE de `item_code` antes de caer a scan parcial
-        $item = DB::table('items')
-            ->where('item_code', $code)
-            ->select('id', 'item_code', 'description', 'ext_1_detail', 'inventory_uom')
-            ->first();
-
-        if (!$item) {
-            $item = DB::table('items')
-                ->whereRaw('UPPER(CAST(item_code AS TEXT)) = ?', [$code])
-                ->select('id', 'item_code', 'description', 'ext_1_detail', 'inventory_uom')
-                ->first();
-        }
-
-        if (!$item) {
-            $likeOp = DB::connection()->getDriverName() === 'pgsql' ? 'ILIKE' : 'LIKE';
-            $item = DB::table('items')
-                ->where('item_code', $likeOp, "%{$code}%")
-                ->select('id', 'item_code', 'description', 'ext_1_detail', 'inventory_uom')
-                ->first();
-        }
-
-        if ($item) {
-            return response()->json([
-                'success'      => true,
-                'codigo'       => (string) $item->item_code,
-                'name'         => (string) $item->description,
-                'description'  => (string) $item->description,
-                'ext_1_detail' => (string) ($item->ext_1_detail ?? ''),
-                'unit'         => (string) ($item->inventory_uom ?? 'UND'),
-            ]);
-        }
-        return response()->json(['success' => false, 'message' => 'Ítem no encontrado en catálogo'], 404);
+        $result = $this->itemLookupService->lookupForProduct((string) $codigo);
+        return response()->json($result['payload'], $result['status']);
     }
 
     /**

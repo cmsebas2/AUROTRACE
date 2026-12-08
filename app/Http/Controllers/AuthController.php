@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\RateLimiter;
 use App\Models\AuditLog;
 use App\Models\User;
 
@@ -46,6 +47,32 @@ class AuthController extends Controller
         $rawUsername = trim($credentials['username']);
         $password = $credentials['password'];
 
+        // Protección contra fuerza bruta (21 CFR Part 11): máximo 5 intentos cada 60 segundos por usuario + IP
+        $throttleKey = 'login:' . strtolower($rawUsername) . '|' . $request->ip();
+        if (RateLimiter::tooManyAttempts($throttleKey, 5)) {
+            $seconds = RateLimiter::availableIn($throttleKey);
+
+            AuditLog::create([
+                'user_id'    => null,
+                'action'     => 'BLOQUEO TEMPORAL LOGIN',
+                'model_type' => User::class,
+                'model_id'   => null,
+                'new_values' => json_encode([
+                    'username' => $rawUsername,
+                    '_metadata' => [
+                        'motivo_bloqueo' => 'Exceso de intentos fallidos (Rate Limit)',
+                        'espera_segundos' => $seconds,
+                    ],
+                ]),
+                'ip_address' => $request->ip(),
+                'reason'     => "Bloqueo temporal por fuerza bruta para '{$rawUsername}' ({$seconds}s).",
+            ]);
+
+            return back()->withErrors([
+                'username' => "Demasiados intentos fallidos. Por seguridad (21 CFR Part 11), espere {$seconds} segundos antes de intentar nuevamente.",
+            ])->onlyInput('username');
+        }
+
         // Si el usuario no escribe '@', probamos automáticamente los dominios corporativos internos
         $emailsToTry = [];
         if (str_contains($rawUsername, '@')) {
@@ -65,6 +92,7 @@ class AuthController extends Controller
         }
 
         if ($authenticated) {
+            RateLimiter::clear($throttleKey);
             $request->session()->regenerate();
             $currentAttempt = session('login_attempts', 0) + 1;
 
@@ -105,7 +133,8 @@ class AuthController extends Controller
             return redirect()->intended('dashboard');
         }
 
-        // Si falló la autenticación, incrementar contador de intentos y auditar
+        // Si falló la autenticación, incrementar contador de intentos, aplicar rate limit y auditar
+        RateLimiter::hit($throttleKey, 60);
         $attempts = session('login_attempts', 0) + 1;
         session(['login_attempts' => $attempts]);
 

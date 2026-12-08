@@ -1081,50 +1081,97 @@ class BatchController extends Controller
             return response()->json(['success' => false, 'message' => 'Módulo bloqueado por firma.'], 403);
         }
 
-        $request->validate([
-            'units_obtained' => 'required|integer|min:0',
-            'average_weight' => 'required|numeric',
-        ]);
+        // Normalizar pesos vacíos (`""`) a `null` antes de validar
+        $weightOverrides = [];
+        for ($i = 1; $i <= 10; $i++) {
+            $k = "weight_{$i}";
+            if ($request->has($k) && $request->input($k) === '') {
+                $weightOverrides[$k] = null;
+            }
+        }
+        if (!empty($weightOverrides)) {
+            $request->merge($weightOverrides);
+        }
 
-        $data = $request->all();
+        try {
+            $validated = $request->validate([
+                'units_obtained'   => 'required|integer|min:0',
+                'average_weight'   => 'required|numeric',
+                'color_conforme'   => 'nullable',
+                'odor_conforme'    => 'nullable',
+                'texture_conforme' => 'nullable',
+                'particles_free'   => 'nullable',
+                'weight_1'         => 'nullable|numeric',
+                'weight_2'         => 'nullable|numeric',
+                'weight_3'         => 'nullable|numeric',
+                'weight_4'         => 'nullable|numeric',
+                'weight_5'         => 'nullable|numeric',
+                'weight_6'         => 'nullable|numeric',
+                'weight_7'         => 'nullable|numeric',
+                'weight_8'         => 'nullable|numeric',
+                'weight_9'         => 'nullable|numeric',
+                'weight_10'        => 'nullable|numeric',
+                'on_behalf_of_id'  => 'nullable|integer|exists:users,id',
+                'password'         => 'required|string',
+            ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
 
-        // Sanitizar booleanos organolépticos
-        $data['color_conforme'] = $request->color_conforme == '1' || $request->color_conforme == 'true';
-        $data['odor_conforme'] = $request->odor_conforme == '1' || $request->odor_conforme == 'true';
-        $data['texture_conforme'] = $request->texture_conforme == '1' || $request->texture_conforme == 'true';
-        $data['particles_free'] = $request->particles_free == '1' || $request->particles_free == 'true';
+        $signerId = (int) ($validated['on_behalf_of_id'] ?? Auth::id());
+
+        // Verificación obligatoria 21 CFR Part 11 de la firma electrónica del operario
+        try {
+            $this->signatureService->verify($signerId, $validated['password']);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+
+        // Whitelist explícito de campos (elimina riesgo de mass assignment de `$request->all()`)
+        $toBool = static fn ($val): bool => $val === true || $val === 1 || $val === '1' || $val === 'true';
+        $payload = [
+            'color_conforme'   => $toBool($request->input('color_conforme')),
+            'odor_conforme'    => $toBool($request->input('odor_conforme')),
+            'texture_conforme' => $toBool($request->input('texture_conforme')),
+            'particles_free'   => $toBool($request->input('particles_free')),
+            'average_weight'   => $validated['average_weight'],
+            'units_obtained'   => $validated['units_obtained'],
+            'user_id'          => $signerId,
+            'signed_at'        => now(),
+            'end_time'         => now(),
+            'status'           => 'COMPLETADO',
+        ];
+
+        for ($i = 1; $i <= 10; $i++) {
+            $k = "weight_{$i}";
+            if (array_key_exists($k, $validated)) {
+                $payload[$k] = $validated[$k];
+            }
+        }
 
         // Cálculo de Rendimiento (GEMINI.md Artículo 2.1)
-        $yield = $this->calculateFinalYield($batch, (int) $request->units_obtained);
+        $yield = $this->calculateFinalYield($batch, (int) $validated['units_obtained']);
 
         // Regla de Negocio: Rango de Aceptación 90.00% - 110.00%
         $isWithinRange = ($yield >= 90.00 && $yield <= 110.00);
         $finalStatus = $isWithinRange ? 'COMPLETADO' : 'CUARENTENA';
 
-        $signerId = $request->on_behalf_of_id ?? Auth::id();
-
-        $res->update(array_merge($data, [
-            'units_obtained' => $request->units_obtained,
-            'user_id'        => $signerId,
-            'signed_at'      => now(),
-            'end_time'       => now(),
-            'status'         => 'COMPLETADO'
-        ]));
+        $res->update($payload);
 
         $this->signatureService->logSignature(
             "Firma de Cierre de Envase (Rendimiento: {$yield}%)",
             'App\Models\ProductionOrder',
             $batch->id,
             $request->except(['password']),
-            $request->on_behalf_of_id
+            $signerId
         );
 
         $batch->update([
             'final_yield_percentage' => $yield,
-            'status'                 => $finalStatus
+            'status'                 => $finalStatus,
         ]);
 
-        $signerUser = $request->on_behalf_of_id ? \App\Models\User::find($request->on_behalf_of_id) : Auth::user();
+        $signerUser = !empty($validated['on_behalf_of_id']) ? \App\Models\User::find($signerId) : Auth::user();
 
         return response()->json([
             'success'         => true,
@@ -1133,7 +1180,7 @@ class BatchController extends Controller
             'is_within_range' => $isWithinRange,
             'user'            => $signerUser?->name ?? Auth::user()?->name ?? 'OPERARIO',
             'signed_at'       => now()->format('d/m/Y H:i'),
-            'end_time'        => now()->format('H:i')
+            'end_time'        => now()->format('H:i'),
         ]);
     }
 
@@ -1188,6 +1235,7 @@ class BatchController extends Controller
 
     /**
      * Registra la firma de verificación de Calidad (QA) para el módulo de Envase.
+     * Revalida identidad y permisos QA en servidor (21 CFR Part 11).
      */
     public function verifyPackaging(Request $request, ProductionOrder $batch)
     {
@@ -1196,19 +1244,49 @@ class BatchController extends Controller
             return response()->json(['success' => false, 'message' => 'El operario debe firmar primero.'], 400);
         }
 
-        $qaUserId = $request->qa_user_id ?? Auth::id();
+        try {
+            $validated = $request->validate([
+                'qa_user_id'      => 'nullable|integer|exists:users,id',
+                'on_behalf_of_id' => 'nullable|integer|exists:users,id',
+                'password'        => 'required|string',
+            ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+
+        $qaUserId = (int) ($validated['qa_user_id'] ?? $validated['on_behalf_of_id'] ?? Auth::id());
+
+        try {
+            $this->signatureService->verify($qaUserId, $validated['password']);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+
+        $qaUser = \App\Models\User::find($qaUserId);
+        if (!$qaUser || !$qaUser->hasPermission('verificacion_controles_en_proceso')) {
+            return response()->json([
+                'success' => false,
+                'message' => 'El usuario seleccionado no tiene permisos de Calidad (QA) para verificar el envase.',
+            ], 403);
+        }
 
         $res->update([
             'qa_user_id'     => $qaUserId,
-            'qa_verified_at' => now()
+            'qa_verified_at' => now(),
         ]);
 
-        $res->load('qaUser');
+        $this->signatureService->logSignature(
+            'Firma de Verificación QA - Envase',
+            ProductionOrder::class,
+            $batch->id,
+            $request->except(['password']),
+            $qaUserId
+        );
 
         return response()->json([
             'success'      => true,
-            'qa_user_name' => $res->qaUser?->name ?? Auth::user()?->name ?? 'CALIDAD',
-            'qa_time'      => $res->qa_verified_at->format('H:i')
+            'qa_user_name' => $qaUser->name,
+            'qa_time'      => $res->qa_verified_at->format('H:i'),
         ]);
     }
 }

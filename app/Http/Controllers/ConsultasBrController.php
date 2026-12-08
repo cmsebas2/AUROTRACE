@@ -2,82 +2,68 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
-use App\Models\BatchRecordArchiveLocation;
-use App\Models\ProductionOrder;
-use App\Models\MaquilaProductionOrder;
 use App\Models\AuditLog;
+use App\Models\BatchRecordArchiveLocation;
+use App\Models\MaquilaProductionOrder;
+use App\Models\ProductionOrder;
+use App\Services\Archive3dService;
 use Carbon\Carbon;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 /**
  * ============================================================================
  * CONTROLADOR DEL ARCHIVO FÍSICO 3D (CONSULTAS BR) - ConsultasBrController
  * ============================================================================
- * GUÍA RÁPIDA ("FOR DUMMIES"):
  * Administra el gemelo digital 3D del Rack de Archivo Físico de Aurofarma:
- * - El Rack 1 tiene 5 Niveles (baldas).
- * - Cada Nivel tiene 42 Archivadores AZ (21 impares al frente = cara VISIBLE,
- *   y 21 pares detrás = cara POSTERIOR), sumando 210 Archivadores en total.
- * - Cada Archivador tiene 4 Slots (capacidad para 4 Batch Records), para un
- *   total de 840 expedientes físicos.
+ * - Rack 1: 5 Niveles x 42 Archivadores AZ (21 VISIBLE / 21 POSTERIOR) = 210 Archivadores.
+ * - 4 Slots por archivador = capacidad total de 840 Batch Records.
  *
- * Métodos principales:
- * 1. `index()`: Renderiza el visor 3D interactivo.
- * 2. `getOccupiedSlots()`: Devuelve en JSON qué slots están ocupados.
- * 3. `apiGetArchivador($numero)`: Devuelve el detalle de los 4 slots de una carpeta AZ.
- * 4. `apiAssignSlot()`: Asigna un lote (de Planta o Maquila) a un slot físico.
- * 5. `apiSearch()`: Busca un lote/OP y devuelve sus coordenadas 3D (Nivel, Cara, Archivador, Slot).
+ * Delega sincronización, parseo de coordenadas y formateo en `Archive3dService`.
  * ============================================================================
  */
 class ConsultasBrController extends Controller
 {
-    /**
-     * Garantiza que las ubicaciones físicas estén sincronizadas con las órdenes reales.
-     * Cacheado durante 5 minutos (300s) e invalidado automáticamente cuando cambia una ubicación,
-     * evitando consultas masivas en cada petición GET sobre Supabase.
-     */
-    protected function ensureSchema()
-    {
-        static $syncedInRequest = false;
-        if ($syncedInRequest) {
-            return;
-        }
-        $syncedInRequest = true;
+    protected Archive3dService $archiveService;
 
-        Cache::remember('aurotrace_archive_sync_v1', 300, function () {
-            $this->syncRealMaquilaArchiveLocations();
-            return true;
-        });
+    public function __construct(?Archive3dService $archiveService = null)
+    {
+        $this->archiveService = $archiveService ?? app(Archive3dService::class);
+    }
+
+    /**
+     * Garantiza que las ubicaciones físicas estén sincronizadas (cacheado 5 min).
+     */
+    protected function ensureSchema(): void
+    {
+        $this->archiveService->ensureSynced();
     }
 
     /**
      * Reconstruye y sincroniza las ubicaciones físicas del archivo 3D de forma inmediata.
      */
-    public function rebuildArchiveLocations()
+    public function rebuildArchiveLocations(): void
     {
-        Cache::forget('aurotrace_archive_sync_v1');
-        $this->syncRealMaquilaArchiveLocations();
+        $this->archiveService->rebuildLocations();
     }
 
     /**
      * Alias de compatibilidad para sincronización de ubicaciones.
      */
-    protected function syncMissingMaquilaArchiveLocations()
+    protected function syncMissingMaquilaArchiveLocations(): void
     {
-        $this->syncRealMaquilaArchiveLocations();
+        $this->archiveService->syncRealMaquilaArchiveLocations();
     }
 
     /**
      * Alias de compatibilidad para inicialización de ubicaciones.
      */
-    protected function seedInitialArchiveLocations()
+    protected function seedInitialArchiveLocations(): void
     {
-        $this->syncRealMaquilaArchiveLocations();
+        $this->archiveService->syncRealMaquilaArchiveLocations();
     }
 
     /**
@@ -85,141 +71,10 @@ class ConsultasBrController extends Controller
      */
     public function getOccupiedSlots()
     {
-        $this->ensureSchema();
-
-        $locations = DB::table('batch_record_archive_locations')
-            ->select('archivador_numero', 'slot', 'lote', 'op_number', 'maquila_production_order_id')
-            ->get();
-
-        $map = [];
-        foreach ($locations as $loc) {
-            $key = "{$loc->archivador_numero}_{$loc->slot}";
-            $map[$key] = [
-                'lote'     => $loc->lote,
-                'op'       => $loc->op_number,
-                'order_id' => $loc->maquila_production_order_id,
-                'num_arch' => (int) $loc->archivador_numero,
-                'slot'     => (int) $loc->slot,
-            ];
-        }
-
         return response()->json([
             'success'  => true,
-            'occupied' => $map,
+            'occupied' => $this->archiveService->getOccupiedSlotsMap(),
         ]);
-    }
-
-    /**
-     * Sincroniza las órdenes de Maquila que tienen `posicion_archivo_fisico`
-     * hacia la tabla `batch_record_archive_locations` usando `upsert()` masivo por lotes
-     * (máximo 2-3 consultas SQL en lugar de 520+ `updateOrInsert` individuales).
-     */
-    protected function syncRealMaquilaArchiveLocations()
-    {
-        try {
-            $tablesReady = Cache::remember('aurotrace_archive_tables_ready_v1', 86400, function () {
-                return Schema::hasTable('maquila_production_orders') && Schema::hasTable('batch_record_archive_locations');
-            });
-
-            if (!$tablesReady) {
-                Cache::forget('aurotrace_archive_tables_ready_v1');
-                return;
-            }
-
-            // 1. Obtener solo las columnas necesarias de órdenes con ubicación física asignada
-            $validOrders = MaquilaProductionOrder::select([
-                    'id',
-                    'lote',
-                    'op',
-                    'producto_nombre',
-                    'posicion_archivo_fisico',
-                    'fecha_llegada_br',
-                ])
-                ->whereNotNull('posicion_archivo_fisico')
-                ->where('posicion_archivo_fisico', '!=', '')
-                ->get();
-
-            $validOrderIds = $validOrders->pluck('id')->all();
-
-            // 2. Limpiar únicamente registros de origen MAQUILA que hayan quedado huérfanos
-            if (empty($validOrderIds)) {
-                DB::table('batch_record_archive_locations')
-                    ->where('tipo_origen', 'MAQUILA')
-                    ->delete();
-            } else {
-                DB::table('batch_record_archive_locations')
-                    ->where('tipo_origen', 'MAQUILA')
-                    ->whereNotNull('maquila_production_order_id')
-                    ->whereNotIn('maquila_production_order_id', $validOrderIds)
-                    ->delete();
-            }
-
-            // 3. Preparar payload deduplicado por clave única (rack, nivel, archivador_numero, slot)
-            // para cumplir con la restricción ON CONFLICT DO UPDATE de PostgreSQL (Supabase)
-            $now = Carbon::now()->toDateTimeString();
-            $today = Carbon::now()->toDateString();
-            $rowsByKey = [];
-
-            foreach ($validOrders as $m) {
-                if (preg_match('/(?:ARCHIVADOR|A)\s*#?\s*(\d+)/i', (string) $m->posicion_archivo_fisico, $matchArch)) {
-                    $numArch = (int) $matchArch[1];
-                    if ($numArch < 1 || $numArch > 210) {
-                        continue;
-                    }
-
-                    $slot = 1;
-                    if (preg_match('/(?:SLOT|S)\s*#?\s*([1-4])/i', (string) $m->posicion_archivo_fisico, $matchSlot)) {
-                        $slot = (int) $matchSlot[1];
-                    }
-
-                    $nivel = (int) ceil($numArch / 42);
-                    $cara = ($numArch % 2 !== 0) ? 'VISIBLE' : 'POSTERIOR';
-                    $fechaArchivo = $m->fecha_llegada_br instanceof \DateTimeInterface
-                        ? $m->fecha_llegada_br->format('Y-m-d')
-                        : ($m->fecha_llegada_br ?: $today);
-
-                    $uniqueKey = "RACK 1|{$nivel}|{$numArch}|{$slot}";
-                    $rowsByKey[$uniqueKey] = [
-                        'rack'                        => 'RACK 1',
-                        'nivel'                       => $nivel,
-                        'archivador_numero'           => $numArch,
-                        'slot'                        => $slot,
-                        'cara'                        => $cara,
-                        'lote'                        => strtoupper(trim((string) $m->lote)),
-                        'op_number'                   => $m->op ?? 'OP-EXT',
-                        'producto_nombre'             => $m->producto_nombre ?? 'PRODUCTO MAQUILA',
-                        'tipo_origen'                 => 'MAQUILA',
-                        'maquila_production_order_id' => $m->id,
-                        'fecha_archivo'               => $fechaArchivo,
-                        'created_at'                  => $now,
-                        'updated_at'                  => $now,
-                    ];
-                }
-            }
-
-            if (!empty($rowsByKey)) {
-                $updateCols = [
-                    'cara',
-                    'lote',
-                    'op_number',
-                    'producto_nombre',
-                    'tipo_origen',
-                    'maquila_production_order_id',
-                    'fecha_archivo',
-                    'updated_at',
-                ];
-
-                foreach (array_chunk(array_values($rowsByKey), 200) as $chunk) {
-                    DB::table('batch_record_archive_locations')->upsert(
-                        $chunk,
-                        ['rack', 'nivel', 'archivador_numero', 'slot'],
-                        $updateCols
-                    );
-                }
-            }
-        } catch (\Throwable $e) {
-            Log::warning('Error en syncRealMaquilaArchiveLocations: ' . $e->getMessage());
-        }
     }
 
     /**
@@ -243,7 +98,9 @@ class ConsultasBrController extends Controller
                     $request->query->set('nivel', (int) $searchData['nivel']);
                     $request->query->set('cara', $searchData['cara']);
                 }
-            } catch (\Throwable $e) {}
+            } catch (\Throwable $e) {
+                // Continuar con vista estándar si la búsqueda falla
+            }
         }
 
         $rackSeleccionado = 'RACK 1';
@@ -253,16 +110,16 @@ class ConsultasBrController extends Controller
         }
 
         $caraSeleccionada = $resultadoBusqueda ? strtoupper($resultadoBusqueda['cara']) : strtoupper($request->query('cara', 'VISIBLE'));
-        if (!in_array($caraSeleccionada, ['VISIBLE', 'POSTERIOR'])) {
+        if (!in_array($caraSeleccionada, ['VISIBLE', 'POSTERIOR'], true)) {
             $caraSeleccionada = 'VISIBLE';
         }
 
         $vistaModo = $request->query('vista', 'TODO');
-        if (!in_array($vistaModo, ['TODO', 'BALDA'])) {
+        if (!in_array($vistaModo, ['TODO', 'BALDA'], true)) {
             $vistaModo = 'TODO';
         }
 
-        // Pre-carga selectiva: solo las ubicaciones y las órdenes realmente archivadas (evita full-table load)
+        // Pre-carga selectiva de ubicaciones y únicamente las órdenes realmente archivadas
         $locationRecords = BatchRecordArchiveLocation::select([
                 'id',
                 'archivador_numero',
@@ -278,47 +135,9 @@ class ConsultasBrController extends Controller
 
         $totalLotesArchivados = $locationRecords->count();
         $allLocations = $locationRecords->groupBy('archivador_numero');
-
-        $orderIds = $locationRecords->pluck('maquila_production_order_id')->filter()->unique()->values()->all();
-        $lotes = $locationRecords->pluck('lote')
-            ->filter()
-            ->map(fn ($l) => strtoupper(trim((string) $l)))
-            ->unique()
-            ->values()
-            ->all();
-
-        $maquilaOrdersCollection = collect();
-        if (!empty($orderIds) || !empty($lotes)) {
-            $maquilaOrdersCollection = MaquilaProductionOrder::select([
-                    'id',
-                    'lote',
-                    'op',
-                    'producto_nombre',
-                    'maquilador_id',
-                    'tamano_lote',
-                    'unidad_medida',
-                    'fecha_fabricacion',
-                    'fecha_vencimiento',
-                ])
-                ->with([
-                    'maquilador:id,nombre',
-                    'items:id,maquila_production_order_id,presentacion,descripcion_producto',
-                ])
-                ->where(function ($q) use ($orderIds, $lotes) {
-                    if (!empty($orderIds)) {
-                        $q->whereIn('id', $orderIds);
-                    }
-                    if (!empty($lotes)) {
-                        $q->orWhereIn('lote', $lotes);
-                    }
-                })
-                ->get();
-        }
-
-        $maquilaById = $maquilaOrdersCollection->keyBy('id');
-        $allMaquilaOrders = $maquilaOrdersCollection->keyBy(function ($m) {
-            return strtoupper(trim((string) $m->lote));
-        });
+        $maquilaMaps = $this->archiveService->loadMaquilaOrdersForLocations($locationRecords);
+        $maquilaById = $maquilaMaps['byId'];
+        $allMaquilaOrders = $maquilaMaps['byLote'];
 
         // Construir la estructura de los 5 niveles del Rack (Nivel 1 superior -> Nivel 5 inferior)
         $rackCompleto = [];
@@ -340,75 +159,14 @@ class ConsultasBrController extends Controller
 
                 $slotsDetalle = [];
                 for ($s = 1; $s <= 4; $s++) {
-                    if (isset($records[$s])) {
-                        $rec = $records[$s];
+                    $rec = $records[$s] ?? null;
+                    $maquila = null;
+                    if ($rec) {
                         $loteKey = strtoupper(trim((string) $rec->lote));
                         $maquila = ($rec->maquila_production_order_id ? $maquilaById->get($rec->maquila_production_order_id) : null)
                             ?? $allMaquilaOrders->get($loteKey);
-
-                        $presentaciones = [];
-                        $maquiladorNombre = 'AUROFARMA';
-                        $tamanoLote = null;
-                        $fechaFab = null;
-                        $fechaVenc = null;
-                        $orderId = $rec->maquila_production_order_id;
-
-                        if ($maquila) {
-                            $orderId = $maquila->id;
-                            $maquiladorNombre = $maquila->maquilador->nombre ?? 'MAQUILA EXTERNA';
-                            $tamanoLote = $maquila->tamano_lote ? ($maquila->tamano_lote . ' ' . ($maquila->unidad_medida ?? 'UND')) : null;
-                            if ($maquila->fecha_fabricacion) {
-                                $fechaFab = is_string($maquila->fecha_fabricacion) ? $maquila->fecha_fabricacion : Carbon::parse($maquila->fecha_fabricacion)->format('Y-m');
-                            }
-                            if ($maquila->fecha_vencimiento) {
-                                $fechaVenc = is_string($maquila->fecha_vencimiento) ? $maquila->fecha_vencimiento : Carbon::parse($maquila->fecha_vencimiento)->format('Y-m');
-                            }
-                            if ($maquila->items && $maquila->items->count() > 0) {
-                                $presentaciones = $maquila->items->pluck('presentacion')->filter(fn($p) => !empty($p))->values()->toArray();
-                                if (empty($presentaciones)) {
-                                    $presentaciones = $maquila->items->pluck('descripcion_producto')->filter(fn($d) => !empty($d))->values()->toArray();
-                                }
-                            }
-                        }
-
-                        $slotsDetalle[] = [
-                            'slot'           => $s,
-                            'ocupado'        => true,
-                            'lote'           => $rec->lote,
-                            'op_number'      => $maquila->op ?? $rec->op_number,
-                            'producto'       => $maquila->producto_nombre ?? $rec->producto_nombre,
-                            'maquilador'     => $maquiladorNombre,
-                            'presentaciones' => array_values(array_unique($presentaciones)),
-                            'tamano_lote'    => $tamanoLote,
-                            'fecha_fab'      => $fechaFab,
-                            'fecha_venc'     => $fechaVenc,
-                            'tipo'           => $rec->tipo_origen,
-                            'fecha_archivo'  => $rec->fecha_archivo ? (is_string($rec->fecha_archivo) ? $rec->fecha_archivo : Carbon::parse($rec->fecha_archivo)->format('Y-m-d')) : null,
-                            'notas'          => $rec->notas,
-                            'order_id'       => $orderId,
-                            'radar_url'      => $orderId ? route('maquila.show', $orderId) : null,
-                            'pdf_url'        => !empty($rec->lote) ? route('batch-records.pdf', ['lote' => $rec->lote]) : null,
-                        ];
-                    } else {
-                        $slotsDetalle[] = [
-                            'slot'           => $s,
-                            'ocupado'        => false,
-                            'lote'           => null,
-                            'op_number'      => null,
-                            'producto'       => null,
-                            'maquilador'     => null,
-                            'presentaciones' => [],
-                            'tamano_lote'    => null,
-                            'fecha_fab'      => null,
-                            'fecha_venc'     => null,
-                            'tipo'           => null,
-                            'fecha_archivo'  => null,
-                            'notas'          => null,
-                            'order_id'       => null,
-                            'radar_url'      => null,
-                            'pdf_url'        => null,
-                        ];
                     }
+                    $slotsDetalle[] = $this->archiveService->formatSlotPayload($s, $rec, $maquila);
                 }
 
                 $archivadoresNivel[] = [
@@ -436,9 +194,8 @@ class ConsultasBrController extends Controller
 
         $archivadores = $rackCompleto[$nivelSeleccionado]['archivadores'] ?? [];
 
-        // Estadísticas globales de capacidad del Rack (sin query COUNT adicional)
-        $totalArchivadores = 5 * 42; // 210 archivadores físicos
-        $capacidadTotalBatch = $totalArchivadores * 4; // 840 Batch Records
+        $totalArchivadores = 5 * 42;
+        $capacidadTotalBatch = $totalArchivadores * 4;
         $espaciosDisponibles = max(0, $capacidadTotalBatch - $totalLotesArchivados);
 
         return view('consultas-br.index', compact(
@@ -458,7 +215,7 @@ class ConsultasBrController extends Controller
     }
 
     /**
-     * API: Obtiene el estado detallado de los 4 slots de un archivador específico.
+     * API: Obtiene el estado detallado de los 4 slots de un archivador específico (0 N+1).
      */
     public function apiGetArchivador($numero)
     {
@@ -469,115 +226,21 @@ class ConsultasBrController extends Controller
 
         $records = BatchRecordArchiveLocation::where('archivador_numero', $numero)
             ->get()
-            ->keyBy(fn($item) => (int) $item->slot);
+            ->keyBy(fn ($item) => (int) $item->slot);
 
-        // Precarga en 1 sola consulta de las órdenes asociadas a los slots del archivador (elimina N+1)
-        $slotOrderIds = $records->pluck('maquila_production_order_id')->filter()->unique()->values()->all();
-        $slotLotes = $records->pluck('lote')->filter()->unique()->values()->all();
-
-        $ordersForArchivador = (!empty($slotOrderIds) || !empty($slotLotes))
-            ? MaquilaProductionOrder::select([
-                    'id',
-                    'lote',
-                    'op',
-                    'producto_nombre',
-                    'maquilador_id',
-                    'tamano_lote',
-                    'unidad_medida',
-                    'fecha_fabricacion',
-                    'fecha_vencimiento',
-                ])
-                ->with([
-                    'maquilador:id,nombre',
-                    'items:id,maquila_production_order_id,presentacion,descripcion_producto',
-                ])
-                ->where(function ($q) use ($slotOrderIds, $slotLotes) {
-                    if (!empty($slotOrderIds)) {
-                        $q->whereIn('id', $slotOrderIds);
-                    }
-                    if (!empty($slotLotes)) {
-                        $q->orWhereIn('lote', $slotLotes);
-                    }
-                })
-                ->get()
-            : collect();
-
-        $ordersById = $ordersForArchivador->keyBy('id');
-        $ordersByLote = $ordersForArchivador->keyBy(fn ($m) => strtoupper(trim((string) $m->lote)));
+        $maquilaMaps = $this->archiveService->loadMaquilaOrdersForLocations($records->values());
+        $ordersById = $maquilaMaps['byId'];
+        $ordersByLote = $maquilaMaps['byLote'];
 
         $slots = [];
         for ($s = 1; $s <= 4; $s++) {
-            if (isset($records[$s])) {
-                $rec = $records[$s];
-
+            $rec = $records[$s] ?? null;
+            $maquila = null;
+            if ($rec) {
                 $maquila = ($rec->maquila_production_order_id ? $ordersById->get($rec->maquila_production_order_id) : null)
                     ?? $ordersByLote->get(strtoupper(trim((string) $rec->lote)));
-
-                $presentaciones = [];
-                $maquiladorNombre = 'AUROFARMA';
-                $tamanoLote = null;
-                $fechaFab = null;
-                $fechaVenc = null;
-                $orderId = $rec->maquila_production_order_id;
-
-                if ($maquila) {
-                    $orderId = $maquila->id;
-                    $maquiladorNombre = $maquila->maquilador->nombre ?? 'MAQUILA EXTERNA';
-                    $tamanoLote = $maquila->tamano_lote ? ($maquila->tamano_lote . ' ' . ($maquila->unidad_medida ?? 'UND')) : null;
-
-                    if ($maquila->fecha_fabricacion) {
-                        $fechaFab = is_string($maquila->fecha_fabricacion) ? $maquila->fecha_fabricacion : Carbon::parse($maquila->fecha_fabricacion)->format('Y-m');
-                    }
-                    if ($maquila->fecha_vencimiento) {
-                        $fechaVenc = is_string($maquila->fecha_vencimiento) ? $maquila->fecha_vencimiento : Carbon::parse($maquila->fecha_vencimiento)->format('Y-m');
-                    }
-
-                    if ($maquila->items && $maquila->items->count() > 0) {
-                        $presentaciones = $maquila->items->pluck('presentacion')->filter(fn($p) => !empty($p))->values()->toArray();
-                        if (empty($presentaciones)) {
-                            $presentaciones = $maquila->items->pluck('descripcion_producto')->filter(fn($d) => !empty($d))->values()->toArray();
-                        }
-                    }
-                }
-
-                $slots[] = [
-                    'slot'           => $s,
-                    'ocupado'        => true,
-                    'lote'           => $rec->lote,
-                    'op_number'      => $maquila->op ?? $rec->op_number,
-                    'producto'       => $maquila->producto_nombre ?? $rec->producto_nombre,
-                    'maquilador'     => $maquiladorNombre,
-                    'presentaciones' => array_values(array_unique($presentaciones)),
-                    'tamano_lote'    => $tamanoLote,
-                    'fecha_fab'      => $fechaFab,
-                    'fecha_venc'     => $fechaVenc,
-                    'tipo'           => $rec->tipo_origen,
-                    'fecha_archivo'  => $rec->fecha_archivo ? (is_string($rec->fecha_archivo) ? $rec->fecha_archivo : Carbon::parse($rec->fecha_archivo)->format('Y-m-d')) : null,
-                    'notas'          => $rec->notas,
-                    'order_id'       => $orderId,
-                    'radar_url'      => $orderId ? route('maquila.show', $orderId) : null,
-                    'pdf_url'        => !empty($rec->lote) ? route('batch-records.pdf', ['lote' => $rec->lote]) : null,
-                ];
-            } else {
-                $slots[] = [
-                    'slot'           => $s,
-                    'ocupado'        => false,
-                    'lote'           => null,
-                    'op_number'      => null,
-                    'producto'       => null,
-                    'maquilador'     => null,
-                    'presentaciones' => [],
-                    'tamano_lote'    => null,
-                    'fecha_fab'      => null,
-                    'fecha_venc'     => null,
-                    'tipo'           => null,
-                    'fecha_archivo'  => null,
-                    'notas'          => null,
-                    'order_id'       => null,
-                    'radar_url'      => null,
-                    'pdf_url'        => null,
-                ];
             }
+            $slots[] = $this->archiveService->formatSlotPayload($s, $rec, $maquila);
         }
 
         return response()->json([
@@ -621,7 +284,6 @@ class ConsultasBrController extends Controller
             $opUpper = strtoupper(trim($validated['op_number'] ?? ''));
             $prodUpper = strtoupper(trim($validated['producto_nombre'] ?? ''));
 
-            // Buscar orden asociada en Maquila o Planta para vincular su ID y autocompletar datos
             $maquila = MaquilaProductionOrder::where('lote', $loteUpper)->first();
             $planta = ProductionOrder::with('product')->where('lote', $loteUpper)->first();
 
@@ -659,7 +321,6 @@ class ConsultasBrController extends Controller
                 ]
             );
 
-            // Sincronizar etiqueta de posición física en MaquilaProductionOrder y ProductionOrder
             $posicionStr = "R 1 N {$location->nivel} A {$location->archivador_numero} S {$location->slot}";
             if ($maquila) {
                 $maquila->update(['posicion_archivo_fisico' => $posicionStr]);
@@ -707,23 +368,22 @@ class ConsultasBrController extends Controller
     {
         $this->ensureSchema();
         $q = strtoupper(trim($request->query('q', '')));
-        if (empty($q)) {
+        if ($q === '') {
             return response()->json(['found' => false]);
         }
 
         $likeOp = DB::connection()->getDriverName() === 'pgsql' ? 'ILIKE' : 'LIKE';
 
         // 1. Buscar directamente en batch_record_archive_locations
-        $locQuery = BatchRecordArchiveLocation::where(function ($bQuery) use ($q, $likeOp) {
+        $loc = BatchRecordArchiveLocation::where(function ($bQuery) use ($q, $likeOp) {
             $bQuery->where('lote', $likeOp, "%{$q}%")
-                   ->orWhere('op_number', $likeOp, "%{$q}%")
-                   ->orWhere('producto_nombre', $likeOp, "%{$q}%");
+                ->orWhere('op_number', $likeOp, "%{$q}%")
+                ->orWhere('producto_nombre', $likeOp, "%{$q}%");
 
             if (is_numeric($q)) {
                 $bQuery->orWhere('archivador_numero', (int) $q);
             }
-        });
-        $loc = $locQuery->first();
+        })->first();
 
         if ($loc) {
             return response()->json([
@@ -743,35 +403,24 @@ class ConsultasBrController extends Controller
         // 2. Buscar en MaquilaProductionOrder por lote, OP o nombre de producto
         $maquila = MaquilaProductionOrder::where(function ($mQuery) use ($q, $likeOp) {
             $mQuery->where('lote', $likeOp, "%{$q}%")
-                   ->orWhere('op', $likeOp, "%{$q}%")
-                   ->orWhere('producto_nombre', $likeOp, "%{$q}%");
+                ->orWhere('op', $likeOp, "%{$q}%")
+                ->orWhere('producto_nombre', $likeOp, "%{$q}%");
         })->first();
 
         if ($maquila) {
-            $posStr = $maquila->posicion_archivo_fisico;
-
-            if ($posStr && preg_match('/(?:ARCHIVADOR|A)\s*#?\s*(\d+)/i', $posStr, $mA)) {
-                $numArch = (int) $mA[1];
-                $slot = 1;
-                if (preg_match('/(?:SLOT|S)\s*#?\s*([1-4])/i', $posStr, $mS)) {
-                    $slot = (int) $mS[1];
-                }
-
-                $nivel = (int) ceil($numArch / 42);
-                $cara = ($numArch % 2 !== 0) ? 'VISIBLE' : 'POSTERIOR';
-                $posFormateada = "R 1 N {$nivel} A {$numArch} S {$slot}";
-
+            $coord = $this->archiveService->parsePhysicalCoordinate($maquila->posicion_archivo_fisico);
+            if ($coord !== null) {
                 return response()->json([
                     'found'               => true,
-                    'rack'                => 'RACK 1',
-                    'nivel'               => $nivel,
-                    'cara'                => $cara,
-                    'archivador_numero'   => $numArch,
-                    'slot'                => $slot,
+                    'rack'                => $coord['rack'],
+                    'nivel'               => $coord['nivel'],
+                    'cara'                => $coord['cara'],
+                    'archivador_numero'   => $coord['archivador_numero'],
+                    'slot'                => $coord['slot'],
                     'lote'                => $maquila->lote,
                     'op'                  => $maquila->op,
                     'producto'            => $maquila->producto_nombre,
-                    'posicion_formateada' => $posFormateada,
+                    'posicion_formateada' => $coord['formatted'],
                 ]);
             }
 

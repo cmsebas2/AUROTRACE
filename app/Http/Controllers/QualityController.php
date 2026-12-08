@@ -4,8 +4,8 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use App\Models\MaquilaProductionOrder;
+use App\Services\MaquilaKpiService;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -23,6 +23,10 @@ use Illuminate\Support\Facades\DB;
  */
 class QualityController extends Controller
 {
+    public function __construct(protected MaquilaKpiService $kpiService)
+    {
+    }
+
     /**
      * Renderiza el Portal Oficial de Aseguramiento de Calidad (QA) & Liberación de Lotes.
      */
@@ -95,22 +99,8 @@ class QualityController extends Controller
 
         $todosBatchRecords = $queryBr->orderBy('op', 'desc')->paginate(20)->withQueryString();
 
-        // Conteos para KPIs del Header consolidados en 1 sola consulta cacheada por versión
-        $cacheVer = MaquilaProductionOrder::cacheVersion();
-        $qaCounts = Cache::remember("aurotrace_qa_counts_{$cacheVer}", 120, function () {
-            $raw = DB::table('maquila_production_orders')
-                ->whereNull('deleted_at')
-                ->selectRaw("
-                    COUNT(CASE WHEN estado = 'BR CERRADO' THEN 1 END) as liberados_total,
-                    COUNT(CASE WHEN posicion_archivo_fisico IS NOT NULL AND posicion_archivo_fisico != '' THEN 1 END) as total_archivados_rack
-                ")
-                ->first();
-
-            return [
-                'liberados_total'       => (int) ($raw->liberados_total ?? 0),
-                'total_archivados_rack' => (int) ($raw->total_archivados_rack ?? 0),
-            ];
-        });
+        // Conteos para KPIs del Header consolidados vía MaquilaKpiService (cacheados por versión)
+        $qaCounts = $this->kpiService->getQualityCounts();
 
         $kpis = [
             'pendientes_calidad'    => $solicitudesPendientes->count(),

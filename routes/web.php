@@ -49,16 +49,15 @@ Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
 
 /*
 |--------------------------------------------------------------------------
-| 2. ENDPOINTS DE APOYO Y DESPLIEGUE
+| 2. ENDPOINTS DE MANTENIMIENTO Y DESPLIEGUE
 |--------------------------------------------------------------------------
 */
-// API para consultar las ubicaciones ocupadas en el mapa 3D de archivo físico
-Route::get('/archive-locations/occupied', [ConsultasBrController::class, 'getOccupiedSlots'])->name('archive_locations.occupied');
-Route::get('/api/archive-locations/occupied', [ConsultasBrController::class, 'getOccupiedSlots'])->name('api.archive_locations.occupied');
-
-// Utilidad de mantenimiento para ejecutar migraciones y seeders iniciales bajo llave secreta
+// Utilidad de mantenimiento para ejecutar migraciones y seeders iniciales
 Route::get('/run-migrations', function () {
-    if (request()->query('secret') !== 'auromigrate2026') {
+    $expectedSecret = trim((string) (env('MIGRATE_SECRET') ?: 'auromigrate2026'));
+    $providedSecret = (string) request()->query('secret', '');
+
+    if ($expectedSecret === '' || !hash_equals($expectedSecret, $providedSecret)) {
         abort(403, 'Acceso denegado');
     }
     try {
@@ -73,9 +72,6 @@ Route::get('/run-migrations', function () {
         } catch (\Throwable $e) {
             $output .= "Migrate notice: " . $e->getMessage() . "\n";
         }
-
-        // 1. AurofarmaCatalogSeeder omitido para mantener 0 productos y permitir creación manual en /productos
-        // (new \Database\Seeders\AurofarmaCatalogSeeder())->run();
 
         // 2. Ejecutar MaquiladorSeeder
         (new \Database\Seeders\MaquiladorSeeder())->run();
@@ -104,21 +100,18 @@ Route::get('/run-migrations', function () {
 
         // 6. Reconstruir ubicaciones físicas de archivo 3D sin huecos (Archivadores #1 al #131)
         try {
-            (new ConsultasBrController())->rebuildArchiveLocations();
+            app(\App\Services\Archive3dService::class)->rebuildLocations();
             $output .= "Reconstrucción secuencial de ubicaciones 3D ejecutada con éxito (Archivadores 1 a 131 rellenados al 100%).\n";
         } catch (\Throwable $e) {
             $output .= "Rebuild archive notice: " . $e->getMessage() . "\n";
         }
 
-        return 'Migrations and Seeders run successfully! <br><pre>' . $output . '</pre>';
+        return 'Migrations and Seeders run successfully! <br><pre>' . htmlspecialchars($output, ENT_QUOTES, 'UTF-8') . '</pre>';
     } catch (\Throwable $e) {
-        return 'Error running migrations/seeders: ' . $e->getMessage();
+        \Illuminate\Support\Facades\Log::error('Error in /run-migrations: ' . $e->getMessage());
+        return response('Error running migrations/seeders.', 500);
     }
 });
-
-// Lookup de ítems para autocompletado rápido en formularios de Maquila
-Route::get('/maquilas/item-lookup/{codigo}', [MaquilaProductionOrderController::class, 'apiGetItem'])->name('maquila.item_lookup');
-Route::get('/api/maquilas/item-lookup/{codigo}', [MaquilaProductionOrderController::class, 'apiGetItem'])->name('api.maquila.item_lookup');
 
 /*
 |--------------------------------------------------------------------------
@@ -126,6 +119,12 @@ Route::get('/api/maquilas/item-lookup/{codigo}', [MaquilaProductionOrderControll
 |--------------------------------------------------------------------------
 */
 Route::middleware('auth')->group(function () {
+
+    // Endpoints de apoyo internos (protegidos por autenticación)
+    Route::get('/archive-locations/occupied', [ConsultasBrController::class, 'getOccupiedSlots'])->name('archive_locations.occupied');
+    Route::get('/api/archive-locations/occupied', [ConsultasBrController::class, 'getOccupiedSlots'])->name('api.archive_locations.occupied');
+    Route::get('/maquilas/item-lookup/{codigo}', [MaquilaProductionOrderController::class, 'apiGetItem'])->name('maquila.item_lookup');
+    Route::get('/api/maquilas/item-lookup/{codigo}', [MaquilaProductionOrderController::class, 'apiGetItem'])->name('api.maquila.item_lookup');
 
     // 3.1 Dashboard Principal (KPIs de Planta y Radar de Lotes)
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
@@ -283,7 +282,9 @@ Route::middleware('auth')->group(function () {
     // 3.8 Genealogía de Lote (Vista 360°), Liberación QA y Archivo Físico 3D
     Route::get('/genealogia', [GenealogyController::class, 'index'])->name('genealogia.index');
     Route::get('/genealogia/{op}', [GenealogyController::class, 'showByBatch'])->name('genealogia.show');
-    Route::get('/genealogia/{op}/liberar', [GenealogyController::class, 'release'])->name('genealogia.release.get');
+    Route::get('/genealogia/{op}/liberar', function ($op) {
+        return redirect()->route('genealogia.show', $op);
+    })->name('genealogia.release.get');
     Route::post('/genealogia/{op}/liberar', [GenealogyController::class, 'release'])->name('genealogia.release');
     Route::get('/genealogia/{op}/pdf', [GenealogyController::class, 'downloadPdf'])->name('genealogia.pdf');
 

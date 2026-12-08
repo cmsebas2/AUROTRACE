@@ -36,11 +36,15 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
 use Carbon\Carbon;
 use App\Services\Cfr21SignatureService;
+use App\Services\ProductionOrderService;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Facades\Storage;
 
 class ProductionOrderController extends Controller
 {
+    public function __construct(protected ProductionOrderService $orderService)
+    {
+    }
     /**
      * Muestra el formulario para crear una nueva OP o, si recibe `?lote=`,
      * abre la vista de verificación final de una OP existente.
@@ -116,223 +120,51 @@ class ProductionOrderController extends Controller
      */
     public function store(Request $request)
     {
-        // Debug inicial
-        \Log::info("INICIANDO GUARDADO DE OP", ['payload' => $request->except(['password', 'signature_password'])]);
+        $request->validate([
+            'op_number'          => 'required|string|max:120',
+            'lote'               => 'required|string|max:120',
+            'product_id'         => 'required|integer|exists:products,id',
+            'bulk_size_kg'       => 'required|numeric|min:0',
+            'unidad_lote'        => 'nullable|string|max:20',
+            'manufacturing_date' => 'nullable|string|max:30',
+            'expiration_date'    => 'nullable|string|max:30',
+            'destruction_date'   => 'nullable|string|max:30',
+            'presentations'      => 'nullable|array',
+            'presentations.*.id' => 'nullable|integer|exists:product_presentations,id',
+            'presentations.*.quantity' => 'nullable|numeric|min:0',
+            'explosion_data'     => 'nullable',
+            'realizado_por'      => 'nullable|string|max:255',
+            'realizado_id'       => 'nullable',
+            'realizado_fecha'    => 'nullable|string|max:50',
+            'verificado_por'     => 'nullable|string|max:255',
+            'verificado_id'      => 'nullable',
+            'verificado_fecha'   => 'nullable|string|max:50',
+            'theoretical_kg'     => 'nullable|numeric',
+            'theoretical_units'  => 'nullable|numeric',
+            'actual_kg'          => 'nullable|numeric',
+            'actual_units'       => 'nullable|numeric',
+            'yield_percentage'   => 'nullable|numeric',
+        ]);
 
         try {
-            DB::beginTransaction();
-
-            // Normalización de Fechas (SQL Format YYYY-MM-DD)
-            $mDate = $request->manufacturing_date ? Carbon::parse($request->manufacturing_date)->format('Y-m-d') : now()->format('Y-m-d');
-            $eDate = $request->expiration_date ? Carbon::parse($request->expiration_date)->endOfMonth()->format('Y-m-d') : now()->addMonths(24)->endOfMonth()->format('Y-m-d');
-            $dDate = $request->destruction_date ? Carbon::parse($request->destruction_date)->format('Y-m-d') : Carbon::parse($mDate)->addYears(5)->format('Y-m-d');
-
-            // 1. Obtener OP si existe para persistencia de estados y firmas
-            $existingOp = ProductionOrder::where('op_number', $request->op_number)->first();
-
-            // Lógica de Estados (Regla de Oro: Johann)
-            $hasRealizado = $request->realizado_por || ($existingOp && $existingOp->realizado_por);
-            $hasVerificado = $request->verificado_por || ($existingOp && $existingOp->verificado_por);
-
-            if ($hasRealizado && $hasVerificado) {
-                // Ambos firmados -> Cierre total de la OP (Fase 3)
-                $status = 'OP_VERIFICADA';
-            } elseif (!$existingOp) {
-                // Nueva orden -> Fase 1 (Esperando Ajuste)
-                $status = 'OP_CREADA';
-            } else {
-                // Mantener estado actual (AJ_CREADO, AJ_VERIFICADO, etc.)
-                $status = $existingOp->status;
-            }
-
-            // Preservar firmas existentes si el request viene vacío (evitar sobreescritura accidental)
-            $realizadoPor = $request->realizado_por ?: ($existingOp ? $existingOp->realizado_por : null);
-            $realizadoFecha = $request->realizado_fecha ?: ($existingOp ? $existingOp->realizado_fecha : null);
-            $verificadoPor = $request->verificado_por ?: ($existingOp ? $existingOp->verificado_por : null);
-            $verificadoFecha = $request->verificado_fecha ?: ($existingOp ? $existingOp->verificado_fecha : null);
-
-            $op = ProductionOrder::updateOrCreate(
-                ['op_number' => $request->op_number],
-                [
-                    'product_id'         => $request->product_id,
-                    'lote'               => $request->lote,
-                    'bulk_size_kg'       => $request->bulk_size_kg,
-                    'unit'               => $request->unidad_lote ?? 'KG',
-                    'manufacturing_date' => $mDate,
-                    'expiration_date'    => $eDate,
-                    'destruction_date'   => $dDate,
-                    'maquilador'         => 'LABORATORIOS AUROFARMA',
-                    'status'             => $status,
-                    'realizado_por'      => $realizadoPor,
-                    'realizado_fecha'    => $realizadoFecha,
-                    'realizado_id'       => ($request->realizado_id && is_numeric($request->realizado_id)) ? $request->realizado_id : ($existingOp ? $existingOp->realizado_id : null),
-                    'realizado_at'       => $realizadoFecha ? (Carbon::hasFormat($realizadoFecha, 'd/m/Y H:i:s') ? Carbon::createFromFormat('d/m/Y H:i:s', $realizadoFecha) : Carbon::parse($realizadoFecha)) : ($existingOp ? $existingOp->realizado_at : null),
-                    'verificado_por'     => $verificadoPor,
-                    'verificado_id'      => ($request->verificado_id && is_numeric($request->verificado_id)) ? $request->verificado_id : ($existingOp ? $existingOp->verificado_id : null),
-                    'verificado_at'      => $verificadoFecha ? (Carbon::hasFormat($verificadoFecha, 'd/m/Y H:i:s') ? Carbon::createFromFormat('d/m/Y H:i:s', $verificadoFecha) : Carbon::parse($verificadoFecha)) : ($existingOp ? $existingOp->verificado_at : null),
-                    'verificado_fecha'   => $verificadoFecha ? (Carbon::hasFormat($verificadoFecha, 'd/m/Y H:i:s') ? Carbon::createFromFormat('d/m/Y H:i:s', $verificadoFecha)->format('Y-m-d H:i:s') : $verificadoFecha) : null,
-                    'theoretical_kg'     => $request->theoretical_kg ?? 0,
-                    'theoretical_units'  => $request->theoretical_units ?? 0,
-                    'actual_kg'          => $request->actual_kg ?? 0,
-                    'actual_units'       => $request->actual_units ?? 0,
-                    'yield_percentage'   => $request->yield_percentage ?? 0
-                ]
-            );
-
-            // Johann v9.0: Disparador 2 - Cierre de Verificación Final (A3PPR0007)
-            if ($status === 'OP_VERIFICADA') {
-                $this->generateAndStoreBatchPdf($op, 'MASTER');
-            }
-
-            // Limpiar relaciones previas si es una actualización para evitar duplicidad
-            $op->opPresentations()->delete();
-
-            // 2. Registrar Presentaciones
-            if ($request->has('presentations')) {
-                foreach ($request->presentations as $p) {
-                    if (isset($p['id']) && isset($p['quantity']) && $p['id']) {
-                        $op->opPresentations()->create([
-                            'presentation_id'  => $p['id'],
-                            'units_to_produce' => $p['quantity'],
-                            'total_kg'         => 0
-                        ]);
-                    }
-                }
-            }
-
-            // 3. Explotar Insumos (Persistencia de Balances)
-            $explosion = is_array($request->explosion_data) ? $request->explosion_data : json_decode($request->explosion_data, true);
-            if (is_array($explosion)) {
-                // Obtenemos los códigos que vienen en la explosión para saber qué borrar (si alguno ya no existe)
-                $codigosEnExplosion = collect($explosion)->pluck('material_code')->filter()->toArray();
-
-                // Borrar solo los que ya no están en la nueva explosión
-                $op->opMaterialReconciliations()->whereNotIn('material_code', $codigosEnExplosion)->delete();
-
-                // Precarga en 1 consulta de las reconciliaciones existentes (elimina N+1 en el bucle)
-                $existingReconsByCode = $op->opMaterialReconciliations()
-                    ->whereIn('material_code', $codigosEnExplosion)
-                    ->get()
-                    ->keyBy('material_code');
-
-                foreach ($explosion as $item) {
-                    $existingRecon = $existingReconsByCode->get($item['material_code']);
-
-                    // Johann v3.5: Extracción robusta de lotes
-                    $loteMP = null;
-                    if (isset($item['lots']) && is_array($item['lots'])) {
-                        $loteMP = collect($item['lots'])
-                            ->pluck('numero')
-                            ->filter(fn($val) => !empty($val) && $val !== 'null')
-                            ->unique()
-                            ->implode(', ');
-
-                        if (!empty($loteMP)) {
-                            \Log::info("LOTE CAPTURADO PARA {$item['material_code']}: {$loteMP}");
-                        }
-                    } elseif (isset($item['lote'])) {
-                        // Johann v3.6: Fallback para vistas de solo lectura o verificación que envían lote como string
-                        $loteMP = $item['lote'];
-                    }
-
-                    OpMaterialReconciliation::updateOrCreate(
-                        [
-                            'production_order_id' => $op->id,
-                            'material_code'       => $item['material_code']
-                        ],
-                        [
-                            'type'         => $item['type'] ?? 'MATERIA PRIMA',
-                            'description'  => $item['material_name'] ?? ($item['description'] ?? '---'),
-                            'function'     => $item['function'] ?? '---',
-                            'unit'         => $item['unit'],
-                            'required_qty' => (is_numeric($item['required_qty'])) ? $item['required_qty'] : 0,
-                            'lote'         => $loteMP, // PERSISTENCIA DE LOTE MP
-                            'date'         => $existingRecon ? $existingRecon->date : now(),
-                            'observations' => $existingRecon ? $existingRecon->observations : null
-                        ]
-                    );
-                }
-            }
-
-            // 4. Audit Trail Mandate (Regla 4) — DENTRO de la transacción
-            // Johann v9.6: Enriquecimiento de metadatos forenses (ICA, Formula, Producto y Payload Original)
-            $product = Product::find($op->product_id);
-            $mDateFormatted = $op->manufacturing_date ? Carbon::parse($op->manufacturing_date)->format('Y-m') : '---';
-
-            $enrichedMetadata = [
-                'detalles_op' => [
-                    'producto'          => $product->name ?? '---',
-                    'licencia_ica'      => $product->ica_license ?? '---',
-                    'formula_maestra'   => $product->formula_maestra ?? '---',
-                    'lote'              => $op->lote,
-                    'numero_op'         => $op->op_number,
-                    'fecha_fabricacion' => $mDateFormatted,
-                    'fecha_vencimiento' => $op->expiration_date ? Carbon::parse($op->expiration_date)->format('Y-m-d') : '---',
-                    'estado_inicial'    => $op->status,
-                    'tamaño_lote'       => "{$op->bulk_size_kg} {$op->unit}"
-                ],
-                'presentaciones' => $op->opPresentations()->with('presentation')->get()->map(function ($p) {
-                    return [
-                        'nombre'   => $p->presentation->name ?? "ID: {$p->presentation_id}",
-                        'cantidad' => $p->units_to_produce
-                    ];
-                })->toArray(),
-                'desglosado_materiales' => collect($explosion)
-                    ->sortBy(function ($item) {
-                        $order = ['MATERIA PRIMA' => 1, 'ENVASE' => 2, 'EMPAQUE' => 3];
-                        return $order[strtoupper($item['type'] ?? 'MATERIA PRIMA')] ?? 99;
-                    })
-                    ->map(function ($item) {
-                        // Extraer lotes para el log
-                        $lotesStr = '---';
-                        if (isset($item['lots']) && is_array($item['lots'])) {
-                            $lotesStr = collect($item['lots'])->pluck('numero')->filter()->implode(', ');
-                        } elseif (isset($item['lote'])) {
-                            $lotesStr = $item['lote'];
-                        }
-
-                        return [
-                            'codigo'             => $item['material_code'],
-                            'nombre'             => $item['material_name'] ?? ($item['description'] ?? '---'),
-                            'tipo'               => $item['type'] ?? 'MATERIA PRIMA',
-                            'cantidad_requerida' => $item['required_qty'] . " " . ($item['unit'] ?? ''),
-                            'lote_asignado'      => $lotesStr ?: '---'
-                        ];
-                    })->values()->toArray()
-            ];
-
-            // Fusionar payload original con datos enriquecidos para no perder nada
-            $finalPayload = array_merge($op->toArray(), ['METADATOS_ENRIQUECIDOS' => $enrichedMetadata]);
-
-            DB::table('audit_logs')->insert([
-                'user_id'    => Auth::id(),
-                'action'     => 'CREACION OP INTELIGENTE',
-                'model_type' => 'App\Models\ProductionOrder',
-                'model_id'   => $op->id,
-                'new_values' => json_encode($finalPayload),
-                'reason'     => "Creación de Orden de Producción [Lote: {$op->lote}] bajo formato A3PPR0007 | Estado: {$op->status}",
-                'ip_address' => $request->ip(),
-                'created_at' => now(),
-            ]);
-
-            DB::commit();
+            $result = $this->orderService->storeOrUpdateOrder($request);
+            $op = $result['op'];
 
             return response()->json([
                 'success'  => true,
                 'redirect' => route('op.ejecucion'),
-                'message'  => "Orden {$op->op_number} generada correctamente."
+                'message'  => "Orden {$op->op_number} generada correctamente.",
             ]);
-
-        } catch (\Exception $e) {
-            DB::rollBack();
-
-            \Log::error("ERROR CRÍTICO AL GENERAR OP (AJAX): " . $e->getMessage(), [
-                'stack' => $e->getTraceAsString()
+        } catch (\Throwable $e) {
+            \Log::error('ERROR CRÍTICO AL GENERAR OP (AJAX): ' . $e->getMessage(), [
+                'stack' => $e->getTraceAsString(),
             ]);
 
             return response()->json([
                 'success' => false,
-                'message' => 'Error técnico al guardar: ' . $e->getMessage()
+                'message' => config('app.debug')
+                    ? 'Error técnico al guardar: ' . $e->getMessage()
+                    : 'No fue posible guardar la Orden de Producción. Verifique los datos e intente nuevamente.',
             ], 500);
         }
     }
@@ -814,61 +646,11 @@ class ProductionOrderController extends Controller
     }
 
     /**
-     * Johann v9.0: Motor de Persistencia de Expedientes en Servidor.
-     * Genera y guarda versiones de PDF sin sobrescribir (Protocolo Auditoría).
+     * Motor de Persistencia de Expedientes en Servidor (delegado a `ProductionOrderService`).
      */
     private function generateAndStoreBatchPdf(ProductionOrder $op, $type = 'MASTER')
     {
-        try {
-            // Johann v9.2: Refresco de modelo para capturar cambios persistidos segundos antes
-            $op->refresh();
-            $op->load([
-                'product' => function ($q) {
-                    $q->select([
-                        'id', 'name', 'ica_license', 'pharmaceutical_form',
-                        'presentation', 'vigencia_meses', 'base_batch_size', 'base_unit',
-                        'formula_maestra', 'status', 'active_ingredient_concentration',
-                    ]);
-                },
-                'product.ingredients',
-                'product.presentations',
-                'opMaterialReconciliations',
-                'opPresentations.presentation',
-            ]);
-
-            // Solo el producto del lote actual (evita cargar todo el catálogo y Base64 dentro del PDF)
-            $productos = $op->product ? collect([$op->product]) : collect();
-            $presentaciones = $op->product ? $op->product->presentations : collect();
-            $productApis = $op->product?->ingredients
-                ? $op->product->ingredients->filter(fn($ing) => mb_strtoupper((string) $ing->function) === 'API')
-                : collect();
-            $is_pdf = true;
-
-            $view = ($type === 'MASTER') ? 'batch-records.master-pdf' : 'batch.ajuste-activos';
-
-            $pdf = Pdf::loadView($view, compact('op', 'productos', 'presentaciones', 'productApis', 'is_pdf'))
-                ->setPaper('letter', 'landscape')
-                ->setOption(['isRemoteEnabled' => true, 'chroot' => public_path()]);
-
-            $folder = "batch_records/{$op->lote}";
-            $filename = "{$type}_{$op->lote}.pdf";
-            $path = "{$folder}/{$filename}";
-
-            // Lógica de No Sobrescribir (Control de Versiones)
-            if (Storage::disk('local')->exists($path)) {
-                $count = 1;
-                while (Storage::disk('local')->exists("{$folder}/{$type}_{$op->lote}_V{$count}.pdf")) {
-                    $count++;
-                }
-                $path = "{$folder}/{$type}_{$op->lote}_V{$count}.pdf";
-            }
-
-            Storage::disk('local')->put($path, $pdf->output());
-            \Log::info("PDF EBR GUARDADO: {$path}");
-
-        } catch (\Exception $e) {
-            \Log::error("ERROR GENERANDO PDF AUTOMÁTICO: " . $e->getMessage());
-        }
+        $this->orderService->generateAndStoreBatchPdf($op, (string) $type);
     }
 
     // ---------------------------------------------------------
