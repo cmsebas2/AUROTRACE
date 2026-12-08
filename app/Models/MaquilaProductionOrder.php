@@ -149,6 +149,74 @@ class MaquilaProductionOrder extends Model
         return $query->whereNotIn('estado', ['PLANEADA', 'POR GENERAR']);
     }
 
+    protected static ?bool $stageLogsTableExists = null;
+
+    /**
+     * Verifica la existencia de la tabla `maquila_order_stage_logs` usando caché en memoria y Cache store
+     * para evitar consultas repetitivas a `information_schema` en Supabase en cada guardado.
+     */
+    protected static function hasStageLogsTable(): bool
+    {
+        if (self::$stageLogsTableExists !== null) {
+            return self::$stageLogsTableExists;
+        }
+
+        if (\Illuminate\Support\Facades\Cache::get('aurotrace_has_stage_logs_table_v1') === true) {
+            self::$stageLogsTableExists = true;
+            return true;
+        }
+
+        $exists = \Illuminate\Support\Facades\Schema::hasTable('maquila_order_stage_logs');
+        if ($exists) {
+            \Illuminate\Support\Facades\Cache::put('aurotrace_has_stage_logs_table_v1', true, 86400);
+        }
+        self::$stageLogsTableExists = $exists;
+
+        return $exists;
+    }
+
+    protected static ?string $cachedVersion = null;
+
+    /**
+     * Versión lógica de caché para invalidación instantánea sin `Cache::tags`
+     * (compatible con drivers `database` y `file` en Supabase / Vercel).
+     */
+    public static function cacheVersion(): string
+    {
+        if (self::$cachedVersion !== null) {
+            return self::$cachedVersion;
+        }
+
+        try {
+            $ver = \Illuminate\Support\Facades\Cache::get('aurotrace_mpo_cache_ver');
+            if (!$ver) {
+                $ver = '1';
+                \Illuminate\Support\Facades\Cache::put('aurotrace_mpo_cache_ver', $ver, 86400 * 30);
+            }
+            self::$cachedVersion = (string) $ver;
+        } catch (\Throwable $e) {
+            self::$cachedVersion = '1';
+        }
+
+        return self::$cachedVersion;
+    }
+
+    /**
+     * Invalida los cachés de KPIs y resúmenes ejecutivos al crear, actualizar o eliminar órdenes.
+     */
+    public static function flushDashboardCaches(): void
+    {
+        $newVer = (string) round(microtime(true) * 1000);
+        self::$cachedVersion = $newVer;
+
+        try {
+            \Illuminate\Support\Facades\Cache::put('aurotrace_mpo_cache_ver', $newVer, 86400 * 30);
+            \Illuminate\Support\Facades\Cache::forget('maquila_dashboard_kpis_v1');
+        } catch (\Throwable $e) {
+            // No interrumpir persistencia si el driver de caché falla
+        }
+    }
+
     protected static function booted()
     {
         static::saving(function ($order) {
@@ -166,10 +234,27 @@ class MaquilaProductionOrder extends Model
             }
         });
 
+        // Invalidar cachés ejecutivos tras cualquier cambio en órdenes
+        static::saved(function ($order) {
+            self::flushDashboardCaches();
+            if ($order->wasChanged('posicion_archivo_fisico') || $order->wasRecentlyCreated) {
+                try {
+                    \Illuminate\Support\Facades\Cache::forget('aurotrace_archive_sync_v1');
+                } catch (\Throwable $e) {}
+            }
+        });
+
+        static::deleted(function () {
+            self::flushDashboardCaches();
+            try {
+                \Illuminate\Support\Facades\Cache::forget('aurotrace_archive_sync_v1');
+            } catch (\Throwable $e) {}
+        });
+
         // Registrar etapa inicial al crear una nueva orden (Gantt multi-etapa solo para órdenes nuevas)
         static::created(function ($order) {
             try {
-                if (\Illuminate\Support\Facades\Schema::hasTable('maquila_order_stage_logs')) {
+                if (self::hasStageLogsTable()) {
                     $stage = MaquilaOrderStageLog::canonicalStage($order->estado ?: 'OP CREADA');
                     $start = $order->fecha_planeacion
                         ? Carbon::parse($order->fecha_planeacion)->setTimeFrom(now())
@@ -194,7 +279,7 @@ class MaquilaProductionOrder extends Model
                 return;
             }
             try {
-                if (!\Illuminate\Support\Facades\Schema::hasTable('maquila_order_stage_logs')) {
+                if (!self::hasStageLogsTable()) {
                     return;
                 }
                 $hasLogs = MaquilaOrderStageLog::where('maquila_production_order_id', $order->id)->exists();
@@ -395,14 +480,40 @@ class MaquilaProductionOrder extends Model
 
     public function getLeadTimeDiasAttribute(): int
     {
-        if (!$this->fecha_envio_maquila) return 0;
+        if (!$this->fecha_envio_maquila) {
+            return 0;
+        }
         $envio = Carbon::parse($this->fecha_envio_maquila);
-        
-        $ultimoDelivery = MaquilaDelivery::whereIn('maquila_item_id', $this->items->pluck('id'))
-            ->latest('fecha_recepcion')
-            ->first();
 
-        $fin = $ultimoDelivery ? Carbon::parse($ultimoDelivery->fecha_recepcion) : Carbon::today();
+        $latestFechaRecepcion = null;
+
+        // Si las relaciones ya están cargadas en memoria (eager loading), evitar N+1 en BD
+        if ($this->relationLoaded('items')) {
+            $allDeliveriesLoaded = $this->items->every(fn ($item) => $item->relationLoaded('deliveries'));
+            if ($allDeliveriesLoaded) {
+                foreach ($this->items as $item) {
+                    foreach ($item->deliveries as $delivery) {
+                        if ($delivery->fecha_recepcion && ($latestFechaRecepcion === null || $delivery->fecha_recepcion > $latestFechaRecepcion)) {
+                            $latestFechaRecepcion = $delivery->fecha_recepcion;
+                        }
+                    }
+                }
+            } else {
+                $itemIds = $this->items->pluck('id')->all();
+                if (!empty($itemIds)) {
+                    $latestFechaRecepcion = MaquilaDelivery::whereIn('maquila_item_id', $itemIds)
+                        ->max('fecha_recepcion');
+                }
+            }
+        } else {
+            $itemIds = $this->items()->pluck('id')->all();
+            if (!empty($itemIds)) {
+                $latestFechaRecepcion = MaquilaDelivery::whereIn('maquila_item_id', $itemIds)
+                    ->max('fecha_recepcion');
+            }
+        }
+
+        $fin = $latestFechaRecepcion ? Carbon::parse($latestFechaRecepcion) : Carbon::today();
         return (int) $envio->diffInDays($fin, false);
     }
 }

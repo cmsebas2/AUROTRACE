@@ -232,6 +232,9 @@ class GenealogyController extends Controller
             ->orderBy('created_at', 'asc')
             ->get();
 
+        // Precarga en lote para evitar N+1 en human_description y getHumanReadableValues
+        AuditLog::preloadHumanContext($auditLogs);
+
         $auditLogs->transform(function ($log) {
             $reasonUpper = mb_strtoupper((string) $log->reason, 'UTF-8');
             $actionUpper = mb_strtoupper((string) $log->action, 'UTF-8');

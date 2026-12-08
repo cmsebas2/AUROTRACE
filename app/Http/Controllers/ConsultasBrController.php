@@ -9,6 +9,7 @@ use App\Models\MaquilaProductionOrder;
 use App\Models\AuditLog;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -37,12 +38,18 @@ class ConsultasBrController extends Controller
 {
     /**
      * Garantiza que las ubicaciones físicas estén sincronizadas con las órdenes reales.
-     * OPTIMIZACIÓN PILAR 4: Se ejecuta máximo una vez cada 5 minutos mediante caché
-     * (salvo reconstrucción explícita) para evitar repetir decenas de `updateOrInsert` en cada clic.
+     * Cacheado durante 5 minutos (300s) e invalidado automáticamente cuando cambia una ubicación,
+     * evitando consultas masivas en cada petición GET sobre Supabase.
      */
     protected function ensureSchema()
     {
-        \Illuminate\Support\Facades\Cache::remember('aurotrace_archive_sync_v1', 10, function () {
+        static $syncedInRequest = false;
+        if ($syncedInRequest) {
+            return;
+        }
+        $syncedInRequest = true;
+
+        Cache::remember('aurotrace_archive_sync_v1', 300, function () {
             $this->syncRealMaquilaArchiveLocations();
             return true;
         });
@@ -53,7 +60,7 @@ class ConsultasBrController extends Controller
      */
     public function rebuildArchiveLocations()
     {
-        \Illuminate\Support\Facades\Cache::forget('aurotrace_archive_sync_v1');
+        Cache::forget('aurotrace_archive_sync_v1');
         $this->syncRealMaquilaArchiveLocations();
     }
 
@@ -104,25 +111,37 @@ class ConsultasBrController extends Controller
 
     /**
      * Sincroniza las órdenes de Maquila que tienen `posicion_archivo_fisico`
-     * hacia la tabla `batch_record_archive_locations`, soportando tanto el formato
-     * largo ("ARCHIVADOR #5 ... SLOT 1") como el abreviado ("R 1 N 1 A 5 S 1").
+     * hacia la tabla `batch_record_archive_locations` usando `upsert()` masivo por lotes
+     * (máximo 2-3 consultas SQL en lugar de 520+ `updateOrInsert` individuales).
      */
     protected function syncRealMaquilaArchiveLocations()
     {
         try {
-            if (!Schema::hasTable('maquila_production_orders') || !Schema::hasTable('batch_record_archive_locations')) {
+            $tablesReady = Cache::remember('aurotrace_archive_tables_ready_v1', 86400, function () {
+                return Schema::hasTable('maquila_production_orders') && Schema::hasTable('batch_record_archive_locations');
+            });
+
+            if (!$tablesReady) {
+                Cache::forget('aurotrace_archive_tables_ready_v1');
                 return;
             }
 
-            // 1. Obtener órdenes de maquila reales que tienen asignada ubicación física
-            $validOrders = MaquilaProductionOrder::whereNotNull('posicion_archivo_fisico')
+            // 1. Obtener solo las columnas necesarias de órdenes con ubicación física asignada
+            $validOrders = MaquilaProductionOrder::select([
+                    'id',
+                    'lote',
+                    'op',
+                    'producto_nombre',
+                    'posicion_archivo_fisico',
+                    'fecha_llegada_br',
+                ])
+                ->whereNotNull('posicion_archivo_fisico')
                 ->where('posicion_archivo_fisico', '!=', '')
                 ->get();
 
-            $validOrderIds = $validOrders->pluck('id')->toArray();
+            $validOrderIds = $validOrders->pluck('id')->all();
 
             // 2. Limpiar únicamente registros de origen MAQUILA que hayan quedado huérfanos
-            // (Conservando registros de PLANTA o asignados manualmente con orden válida)
             if (empty($validOrderIds)) {
                 DB::table('batch_record_archive_locations')
                     ->where('tipo_origen', 'MAQUILA')
@@ -135,42 +154,66 @@ class ConsultasBrController extends Controller
                     ->delete();
             }
 
-            // 3. Sincronizar todas las órdenes con posición física válida
+            // 3. Preparar payload deduplicado por clave única (rack, nivel, archivador_numero, slot)
+            // para cumplir con la restricción ON CONFLICT DO UPDATE de PostgreSQL (Supabase)
             $now = Carbon::now()->toDateTimeString();
             $today = Carbon::now()->toDateString();
+            $rowsByKey = [];
 
             foreach ($validOrders as $m) {
-                if (preg_match('/(?:ARCHIVADOR|A)\s*#?\s*(\d+)/i', $m->posicion_archivo_fisico, $matchArch)) {
+                if (preg_match('/(?:ARCHIVADOR|A)\s*#?\s*(\d+)/i', (string) $m->posicion_archivo_fisico, $matchArch)) {
                     $numArch = (int) $matchArch[1];
                     if ($numArch < 1 || $numArch > 210) {
                         continue;
                     }
 
                     $slot = 1;
-                    if (preg_match('/(?:SLOT|S)\s*#?\s*([1-4])/i', $m->posicion_archivo_fisico, $matchSlot)) {
+                    if (preg_match('/(?:SLOT|S)\s*#?\s*([1-4])/i', (string) $m->posicion_archivo_fisico, $matchSlot)) {
                         $slot = (int) $matchSlot[1];
                     }
 
                     $nivel = (int) ceil($numArch / 42);
                     $cara = ($numArch % 2 !== 0) ? 'VISIBLE' : 'POSTERIOR';
+                    $fechaArchivo = $m->fecha_llegada_br instanceof \DateTimeInterface
+                        ? $m->fecha_llegada_br->format('Y-m-d')
+                        : ($m->fecha_llegada_br ?: $today);
 
-                    DB::table('batch_record_archive_locations')->updateOrInsert(
-                        [
-                            'rack'              => 'RACK 1',
-                            'nivel'             => $nivel,
-                            'archivador_numero' => $numArch,
-                            'slot'              => $slot,
-                        ],
-                        [
-                            'cara'                        => $cara,
-                            'lote'                        => strtoupper(trim((string) $m->lote)),
-                            'op_number'                   => $m->op ?? 'OP-EXT',
-                            'producto_nombre'             => $m->producto_nombre ?? 'PRODUCTO MAQUILA',
-                            'tipo_origen'                 => 'MAQUILA',
-                            'maquila_production_order_id' => $m->id,
-                            'fecha_archivo'               => $m->fecha_llegada_br ?? $today,
-                            'updated_at'                  => $now,
-                        ]
+                    $uniqueKey = "RACK 1|{$nivel}|{$numArch}|{$slot}";
+                    $rowsByKey[$uniqueKey] = [
+                        'rack'                        => 'RACK 1',
+                        'nivel'                       => $nivel,
+                        'archivador_numero'           => $numArch,
+                        'slot'                        => $slot,
+                        'cara'                        => $cara,
+                        'lote'                        => strtoupper(trim((string) $m->lote)),
+                        'op_number'                   => $m->op ?? 'OP-EXT',
+                        'producto_nombre'             => $m->producto_nombre ?? 'PRODUCTO MAQUILA',
+                        'tipo_origen'                 => 'MAQUILA',
+                        'maquila_production_order_id' => $m->id,
+                        'fecha_archivo'               => $fechaArchivo,
+                        'created_at'                  => $now,
+                        'updated_at'                  => $now,
+                    ];
+                }
+            }
+
+            if (!empty($rowsByKey)) {
+                $updateCols = [
+                    'cara',
+                    'lote',
+                    'op_number',
+                    'producto_nombre',
+                    'tipo_origen',
+                    'maquila_production_order_id',
+                    'fecha_archivo',
+                    'updated_at',
+                ];
+
+                foreach (array_chunk(array_values($rowsByKey), 200) as $chunk) {
+                    DB::table('batch_record_archive_locations')->upsert(
+                        $chunk,
+                        ['rack', 'nivel', 'archivador_numero', 'slot'],
+                        $updateCols
                     );
                 }
             }
@@ -219,9 +262,61 @@ class ConsultasBrController extends Controller
             $vistaModo = 'TODO';
         }
 
-        // Pre-carga en memoria de ubicaciones y órdenes para evitar consultas repetidas en el bucle
-        $allLocations = BatchRecordArchiveLocation::all()->groupBy('archivador_numero');
-        $allMaquilaOrders = MaquilaProductionOrder::with(['maquilador', 'items'])->get()->keyBy(function ($m) {
+        // Pre-carga selectiva: solo las ubicaciones y las órdenes realmente archivadas (evita full-table load)
+        $locationRecords = BatchRecordArchiveLocation::select([
+                'id',
+                'archivador_numero',
+                'slot',
+                'lote',
+                'op_number',
+                'producto_nombre',
+                'tipo_origen',
+                'maquila_production_order_id',
+                'fecha_archivo',
+                'notas',
+            ])->get();
+
+        $totalLotesArchivados = $locationRecords->count();
+        $allLocations = $locationRecords->groupBy('archivador_numero');
+
+        $orderIds = $locationRecords->pluck('maquila_production_order_id')->filter()->unique()->values()->all();
+        $lotes = $locationRecords->pluck('lote')
+            ->filter()
+            ->map(fn ($l) => strtoupper(trim((string) $l)))
+            ->unique()
+            ->values()
+            ->all();
+
+        $maquilaOrdersCollection = collect();
+        if (!empty($orderIds) || !empty($lotes)) {
+            $maquilaOrdersCollection = MaquilaProductionOrder::select([
+                    'id',
+                    'lote',
+                    'op',
+                    'producto_nombre',
+                    'maquilador_id',
+                    'tamano_lote',
+                    'unidad_medida',
+                    'fecha_fabricacion',
+                    'fecha_vencimiento',
+                ])
+                ->with([
+                    'maquilador:id,nombre',
+                    'items:id,maquila_production_order_id,presentacion,descripcion_producto',
+                ])
+                ->where(function ($q) use ($orderIds, $lotes) {
+                    if (!empty($orderIds)) {
+                        $q->whereIn('id', $orderIds);
+                    }
+                    if (!empty($lotes)) {
+                        $q->orWhereIn('lote', $lotes);
+                    }
+                })
+                ->get();
+        }
+
+        $maquilaById = $maquilaOrdersCollection->keyBy('id');
+        $allMaquilaOrders = $maquilaOrdersCollection->keyBy(function ($m) {
             return strtoupper(trim((string) $m->lote));
         });
 
@@ -248,7 +343,8 @@ class ConsultasBrController extends Controller
                     if (isset($records[$s])) {
                         $rec = $records[$s];
                         $loteKey = strtoupper(trim((string) $rec->lote));
-                        $maquila = $allMaquilaOrders->get($loteKey);
+                        $maquila = ($rec->maquila_production_order_id ? $maquilaById->get($rec->maquila_production_order_id) : null)
+                            ?? $allMaquilaOrders->get($loteKey);
 
                         $presentaciones = [];
                         $maquiladorNombre = 'AUROFARMA';
@@ -340,10 +436,9 @@ class ConsultasBrController extends Controller
 
         $archivadores = $rackCompleto[$nivelSeleccionado]['archivadores'] ?? [];
 
-        // Estadísticas globales de capacidad del Rack
+        // Estadísticas globales de capacidad del Rack (sin query COUNT adicional)
         $totalArchivadores = 5 * 42; // 210 archivadores físicos
         $capacidadTotalBatch = $totalArchivadores * 4; // 840 Batch Records
-        $totalLotesArchivados = BatchRecordArchiveLocation::count();
         $espaciosDisponibles = max(0, $capacidadTotalBatch - $totalLotesArchivados);
 
         return view('consultas-br.index', compact(
@@ -376,18 +471,47 @@ class ConsultasBrController extends Controller
             ->get()
             ->keyBy(fn($item) => (int) $item->slot);
 
+        // Precarga en 1 sola consulta de las órdenes asociadas a los slots del archivador (elimina N+1)
+        $slotOrderIds = $records->pluck('maquila_production_order_id')->filter()->unique()->values()->all();
+        $slotLotes = $records->pluck('lote')->filter()->unique()->values()->all();
+
+        $ordersForArchivador = (!empty($slotOrderIds) || !empty($slotLotes))
+            ? MaquilaProductionOrder::select([
+                    'id',
+                    'lote',
+                    'op',
+                    'producto_nombre',
+                    'maquilador_id',
+                    'tamano_lote',
+                    'unidad_medida',
+                    'fecha_fabricacion',
+                    'fecha_vencimiento',
+                ])
+                ->with([
+                    'maquilador:id,nombre',
+                    'items:id,maquila_production_order_id,presentacion,descripcion_producto',
+                ])
+                ->where(function ($q) use ($slotOrderIds, $slotLotes) {
+                    if (!empty($slotOrderIds)) {
+                        $q->whereIn('id', $slotOrderIds);
+                    }
+                    if (!empty($slotLotes)) {
+                        $q->orWhereIn('lote', $slotLotes);
+                    }
+                })
+                ->get()
+            : collect();
+
+        $ordersById = $ordersForArchivador->keyBy('id');
+        $ordersByLote = $ordersForArchivador->keyBy(fn ($m) => strtoupper(trim((string) $m->lote)));
+
         $slots = [];
         for ($s = 1; $s <= 4; $s++) {
             if (isset($records[$s])) {
                 $rec = $records[$s];
 
-                $maquila = null;
-                if ($rec->maquila_production_order_id) {
-                    $maquila = MaquilaProductionOrder::with(['maquilador', 'items'])->find($rec->maquila_production_order_id);
-                }
-                if (!$maquila) {
-                    $maquila = MaquilaProductionOrder::with(['maquilador', 'items'])->where('lote', $rec->lote)->first();
-                }
+                $maquila = ($rec->maquila_production_order_id ? $ordersById->get($rec->maquila_production_order_id) : null)
+                    ?? $ordersByLote->get(strtoupper(trim((string) $rec->lote)));
 
                 $presentaciones = [];
                 $maquiladorNombre = 'AUROFARMA';
@@ -541,7 +665,11 @@ class ConsultasBrController extends Controller
                 $maquila->update(['posicion_archivo_fisico' => $posicionStr]);
             }
 
-            if ($planta && Schema::hasColumn('production_orders', 'posicion_archivo_fisico')) {
+            $hasPoArchivoCol = Cache::remember('aurotrace_po_has_posicion_archivo_v1', 86400, function () {
+                return Schema::hasColumn('production_orders', 'posicion_archivo_fisico');
+            });
+
+            if ($planta && $hasPoArchivoCol) {
                 $planta->update(['posicion_archivo_fisico' => $posicionStr]);
             }
 
@@ -556,7 +684,7 @@ class ConsultasBrController extends Controller
             ]);
 
             DB::commit();
-            \Illuminate\Support\Facades\Cache::forget('aurotrace_archive_sync_v1');
+            Cache::forget('aurotrace_archive_sync_v1');
 
             return response()->json([
                 'success'  => true,

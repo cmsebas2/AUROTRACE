@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Models\Role;
 use App\Models\Permission;
 use App\Models\AuditLog;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
@@ -24,85 +25,102 @@ use Illuminate\Validation\Rule;
 class UserController extends Controller
 {
     /**
-     * Garantiza que las columnas extendidas y los 36 permisos de los 9 módulos
-     * existan en la base de datos (Auto-Healing para entornos Serverless / Vercel).
+     * Garantiza que las columnas extendidas y los permisos de los 9 módulos
+     * existan en la base de datos (Auto-Healing cacheado 24h para evitar DDL y
+     * consultas `firstOrCreate` repetidas en cada visita a `/users` en Supabase).
      */
     protected function ensureRbacCatalog(): void
     {
-        try {
-            if (Schema::hasTable('users')) {
-                Schema::table('users', function (Blueprint $table) {
-                    if (!Schema::hasColumn('users', 'area')) {
-                        $table->string('area')->nullable();
-                    }
-                    if (!Schema::hasColumn('users', 'signature_level')) {
-                        $table->string('signature_level')->nullable();
-                    }
-                    if (!Schema::hasColumn('users', 'custom_permissions')) {
-                        $table->text('custom_permissions')->nullable();
-                    }
-                });
-            }
-
-            if (Schema::hasTable('roles') && !Schema::hasColumn('roles', 'description')) {
-                Schema::table('roles', function (Blueprint $table) {
-                    $table->string('description')->nullable();
-                });
-            }
-        } catch (\Throwable $e) {
-            // Continuar de forma segura si el motor de BD restringe DDL en caliente
+        static $ensured = false;
+        if ($ensured) {
+            return;
         }
+        $ensured = true;
 
-        try {
-            $flatCatalog = User::flatPermissionCatalog();
-            $existingPerms = Permission::pluck('id', 'name')->all();
-
-            $missing = false;
-            foreach (array_keys($flatCatalog) as $permName) {
-                if (!isset($existingPerms[$permName])) {
-                    Permission::firstOrCreate(['name' => $permName]);
-                    $missing = true;
-                }
-            }
-
-            // Asegurar roles oficiales base
-            $officialRoles = [
-                'ADMIN',
-                'DIRECTOR TECNICO Y DE PRODUCCION',
-                'ANALISTA DE PRODUCCION',
-                'DIRECTOR DE ASEGURAMIENTO Y CONTROL DE CALIDAD',
-                'COORDINADOR DE ASEGURAMIENTO DE CALIDAD',
-                'INSPECTOR DE CALIDAD',
-                'AUXILIAR DE CALIDAD',
-                'OPERARIO',
-            ];
-
-            foreach ($officialRoles as $rName) {
-                Role::firstOrCreate(['name' => $rName]);
-            }
-
-            // Si se crearon permisos nuevos, ejecutar sincronización base de RolePermissionSeeder para ADMIN y Analistas
-            if ($missing) {
-                $allIds = Permission::pluck('id');
-                $adminRoles = Role::whereIn('name', ['ADMIN', 'admin', 'DIRECTOR TECNICO Y DE PRODUCCION', 'DIRECCION TECNICA'])->get();
-                foreach ($adminRoles as $ar) {
-                    $ar->permissions()->syncWithoutDetaching($allIds);
+        Cache::remember('aurotrace_rbac_catalog_ensured_v1', 86400, function () {
+            try {
+                if (Schema::hasTable('users')) {
+                    Schema::table('users', function (Blueprint $table) {
+                        if (!Schema::hasColumn('users', 'area')) {
+                            $table->string('area')->nullable();
+                        }
+                        if (!Schema::hasColumn('users', 'signature_level')) {
+                            $table->string('signature_level')->nullable();
+                        }
+                        if (!Schema::hasColumn('users', 'custom_permissions')) {
+                            $table->text('custom_permissions')->nullable();
+                        }
+                    });
                 }
 
-                $analistaPermIds = Permission::whereIn('name', [
-                    'crear_ficha_inicial_producto',
-                    'configurar_presentaciones_envases',
-                    'configurar_maquiladores_lotes_producto',
-                    'editar_ficha_producto',
-                ])->pluck('id');
-                $analistaRoles = Role::whereIn('name', ['ANALISTA DE PRODUCCION', 'Analista de Producción'])->get();
-                foreach ($analistaRoles as $anRole) {
-                    $anRole->permissions()->syncWithoutDetaching($analistaPermIds);
+                if (Schema::hasTable('roles') && !Schema::hasColumn('roles', 'description')) {
+                    Schema::table('roles', function (Blueprint $table) {
+                        $table->string('description')->nullable();
+                    });
                 }
+            } catch (\Throwable $e) {
+                // Continuar de forma segura si el motor de BD restringe DDL en caliente
             }
-        } catch (\Throwable $e) {
-            // Ignorar silenciosamente si aún no existen las tablas
-        }
+
+            try {
+                $flatCatalog = User::flatPermissionCatalog();
+                $existingPerms = Permission::pluck('id', 'name')->all();
+
+                $missing = false;
+                foreach (array_keys($flatCatalog) as $permName) {
+                    if (!isset($existingPerms[$permName])) {
+                        Permission::firstOrCreate(['name' => $permName]);
+                        $missing = true;
+                    }
+                }
+
+                // Asegurar roles oficiales base consultando los existentes en 1 sola query
+                $officialRoles = [
+                    'ADMIN',
+                    'DIRECTOR TECNICO Y DE PRODUCCION',
+                    'ANALISTA DE PRODUCCION',
+                    'DIRECTOR DE ASEGURAMIENTO Y CONTROL DE CALIDAD',
+                    'COORDINADOR DE ASEGURAMIENTO DE CALIDAD',
+                    'INSPECTOR DE CALIDAD',
+                    'AUXILIAR DE CALIDAD',
+                    'OPERARIO',
+                ];
+
+                $existingRoles = Role::whereIn('name', $officialRoles)->pluck('id', 'name')->all();
+                foreach ($officialRoles as $rName) {
+                    if (!isset($existingRoles[$rName])) {
+                        Role::firstOrCreate(['name' => $rName]);
+                        $missing = true;
+                    }
+                }
+
+                // Si se crearon permisos nuevos, ejecutar sincronización base de RolePermissionSeeder para ADMIN y Analistas
+                if ($missing) {
+                    $allIds = Permission::pluck('id');
+                    $adminRoles = Role::whereIn('name', ['ADMIN', 'admin', 'DIRECTOR TECNICO Y DE PRODUCCION', 'DIRECCION TECNICA'])->get();
+                    foreach ($adminRoles as $ar) {
+                        $ar->permissions()->syncWithoutDetaching($allIds);
+                    }
+
+                    $analistaPermIds = Permission::whereIn('name', [
+                        'crear_ficha_inicial_producto',
+                        'configurar_presentaciones_envases',
+                        'configurar_maquiladores_lotes_producto',
+                        'editar_ficha_producto',
+                    ])->pluck('id');
+                    $analistaRoles = Role::whereIn('name', ['ANALISTA DE PRODUCCION', 'Analista de Producción'])->get();
+                    foreach ($analistaRoles as $anRole) {
+                        $anRole->permissions()->syncWithoutDetaching($analistaPermIds);
+                    }
+
+                    User::flushRbacCache();
+                }
+            } catch (\Throwable $e) {
+                // Ignorar silenciosamente si aún no existen las tablas
+            }
+
+            return true;
+        });
     }
 
     /**
@@ -135,20 +153,21 @@ class UserController extends Controller
             }
         } catch (\Throwable $e) {}
 
-        // Filtrado de la Bitácora Forense (Audit Trail)
-        $query = AuditLog::with('user');
+        // Filtrado de la Bitácora Forense (Audit Trail) con operador portable ILIKE/LIKE para Supabase PostgreSQL
+        $likeOp = DB::connection()->getDriverName() === 'pgsql' ? 'ILIKE' : 'LIKE';
+        $query = AuditLog::with(['user', 'signerUser', 'onBehalfOfUser']);
 
         if ($request->filled('q')) {
             $term = trim($request->q);
-            $query->where(function ($q) use ($term) {
-                $q->where('reason', 'like', "%{$term}%")
-                  ->orWhere('action', 'like', "%{$term}%")
-                  ->orWhere('new_values', 'like', "%{$term}%")
-                  ->orWhere('old_values', 'like', "%{$term}%")
-                  ->orWhere('ip_address', 'like', "%{$term}%")
-                  ->orWhereHas('user', function ($u) use ($term) {
-                      $u->where('name', 'like', "%{$term}%")
-                        ->orWhere('email', 'like', "%{$term}%");
+            $query->where(function ($q) use ($term, $likeOp) {
+                $q->where('reason', $likeOp, "%{$term}%")
+                  ->orWhere('action', $likeOp, "%{$term}%")
+                  ->orWhere('new_values', $likeOp, "%{$term}%")
+                  ->orWhere('old_values', $likeOp, "%{$term}%")
+                  ->orWhere('ip_address', $likeOp, "%{$term}%")
+                  ->orWhereHas('user', function ($u) use ($term, $likeOp) {
+                      $u->where('name', $likeOp, "%{$term}%")
+                        ->orWhere('email', $likeOp, "%{$term}%");
                   });
             });
         }
@@ -158,27 +177,28 @@ class UserController extends Controller
         }
 
         if ($request->filled('only_signatures')) {
-            $query->where(function ($q) {
-                $q->where('action', 'like', '%FIRMA%')
-                  ->orWhere('action', 'like', '%Firma%')
-                  ->orWhere('action', 'like', '%VERIFICA%')
-                  ->orWhere('action', 'like', '%LIBERA%');
+            $query->where(function ($q) use ($likeOp) {
+                $q->where('action', $likeOp, '%FIRMA%')
+                  ->orWhere('action', $likeOp, '%VERIFICA%')
+                  ->orWhere('action', $likeOp, '%LIBERA%');
             });
         }
 
         if ($request->filled('alert')) {
-            $query->where(function ($q) {
-                $q->where('reason', 'like', '%ALERTA%')
-                  ->orWhere('action', 'like', '%ALERTA%')
-                  ->orWhere('reason', 'like', '%BLOQUEO%')
-                  ->orWhere('reason', 'like', '%DESVIACIÓN%')
-                  ->orWhere('action', 'like', '%FALLID%')
-                  ->orWhere('action', 'like', '%RECHAZ%')
-                  ->orWhere('action', 'like', '%ELIMINA%');
+            $query->where(function ($q) use ($likeOp) {
+                $q->where('reason', $likeOp, '%ALERTA%')
+                  ->orWhere('action', $likeOp, '%ALERTA%')
+                  ->orWhere('reason', $likeOp, '%BLOQUEO%')
+                  ->orWhere('reason', $likeOp, '%DESVIACIÓN%')
+                  ->orWhere('action', $likeOp, '%FALLID%')
+                  ->orWhere('action', $likeOp, '%RECHAZ%')
+                  ->orWhere('action', $likeOp, '%ELIMINA%');
             });
         }
 
         $audits = $query->orderBy('created_at', 'desc')->take(300)->get();
+        // Precarga en lote para eliminar N+1 de Product::find/User::find/ProductionOrder::find en Blade
+        AuditLog::preloadHumanContext($audits);
 
         // Roles y Permisos estructurados
         $allRoles = Role::with('permissions')->orderBy('id', 'asc')->get();
@@ -626,6 +646,8 @@ class UserController extends Controller
             }
         }
 
+        User::flushRbacCache();
+
         AuditLog::create([
             'user_id'    => auth()->id(),
             'action'     => 'CREACIÓN DE ROL BPM',
@@ -662,6 +684,7 @@ class UserController extends Controller
         $roleName = $role->name;
         $role->permissions()->detach();
         $role->delete();
+        User::flushRbacCache();
 
         AuditLog::create([
             'user_id'    => auth()->id(),
@@ -697,6 +720,8 @@ class UserController extends Controller
         foreach ($variants as $variant) {
             $variant->permissions()->sync($permIds);
         }
+
+        User::flushRbacCache();
 
         AuditLog::create([
             'user_id'    => auth()->id(),
@@ -744,6 +769,8 @@ class UserController extends Controller
                 'reason'     => 'Sincronización global de matriz de permisos (21 CFR Part 11).',
             ]);
         });
+
+        User::flushRbacCache();
 
         return redirect()->route('users.index', ['tab' => 'matrix', 'view_mode' => 'table'])
             ->with('success', 'Matriz global de permisos (21 CFR Part 11) sincronizada exitosamente.');

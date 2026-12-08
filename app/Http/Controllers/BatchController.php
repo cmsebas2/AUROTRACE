@@ -57,10 +57,15 @@ class BatchController extends Controller
      */
     public function iniciar()
     {
-        $productos = Product::with(['presentations', 'ingredients'])
+        $productos = Product::select([
+                'id', 'name', 'ica_license', 'pharmaceutical_form',
+                'presentation', 'vigencia_meses', 'base_batch_size', 'base_unit',
+                'formula_maestra', 'status', 'active_ingredient_concentration',
+            ])
+            ->with(['presentations', 'ingredients'])
             ->where('status', 'ACTIVO')
             ->get();
-        $presentaciones = ProductPresentation::all();
+        $presentaciones = $productos->flatMap->presentations->values();
 
         return view('batch.iniciar', compact('productos', 'presentaciones'));
     }
@@ -99,8 +104,11 @@ class BatchController extends Controller
                 'status'             => 'PESAJE',
             ]);
 
+            $presIds = array_values(array_unique(array_column($request->presentations, 'id')));
+            $presentationsMap = ProductPresentation::whereIn('id', $presIds)->get()->keyBy('id');
+
             foreach ($request->presentations as $pData) {
-                $presentation = ProductPresentation::find($pData['id']);
+                $presentation = $presentationsMap->get($pData['id']);
                 preg_match('/(\d+(?:\.\d+)?)/', $presentation->name ?? '', $matches);
                 $peso = isset($matches[1]) ? floatval($matches[1]) : 0;
                 $calculatedKg = $pData['units'] * $peso;
@@ -197,9 +205,15 @@ class BatchController extends Controller
     {
         $op = $batch;
 
-        if (isset($request->items)) {
+        if (isset($request->items) && is_array($request->items)) {
+            $itemIds = array_keys($request->items);
+            $reconciliationsMap = \App\Models\OpMaterialReconciliation::where('production_order_id', $op->id)
+                ->whereIn('id', $itemIds)
+                ->get()
+                ->keyBy('id');
+
             foreach ($request->items as $itemId => $data) {
-                $item = \App\Models\OpMaterialReconciliation::where('production_order_id', $op->id)->find($itemId);
+                $item = $reconciliationsMap->get($itemId);
                 if ($item) {
                     $item->update([
                         'lote'         => $data['lote'] ?? $item->lote,
@@ -341,10 +355,6 @@ class BatchController extends Controller
 
         try {
             DB::beginTransaction();
-
-            $existingClearance = LineClearance::where('production_order_id', $op->id)
-                ->where('area', $request->area)
-                ->first();
 
             if ($existingClearance) {
                 $existingClearance->update([
@@ -1038,15 +1048,14 @@ class BatchController extends Controller
     {
         $op = $batch->load(['product', 'opPresentations.presentation', 'packagingResult', 'packagingWeightControls']);
 
-        // Auto-captura de inicio si no existe
+        // Auto-captura de inicio si no existe (sin recargar todas las relaciones)
         if (!$op->packagingResult) {
-            BatchPackagingResult::create([
+            $created = BatchPackagingResult::create([
                 'production_order_id' => $op->id,
                 'start_time'          => now(),
                 'status'              => 'PENDIENTE'
             ]);
-            $op->refresh();
-            $op->load(['product', 'opPresentations.presentation', 'packagingResult', 'packagingWeightControls']);
+            $op->setRelation('packagingResult', $created);
         }
 
         $operarios = \App\Models\User::operarios()->get();

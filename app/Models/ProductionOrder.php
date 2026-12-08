@@ -355,11 +355,18 @@ class ProductionOrder extends Model
         $activity = $this->activity;
 
         // 2. LÓGICA HÍBRIDA PARA MANUFACTURA:
-        // Si no hay mapeo o el proceso es Manufactura, deducimos por tablas físicas.
+        // Si no hay mapeo o el proceso es Manufactura, deducimos por tablas físicas
+        // aprovechando relaciones/conteos ya cargados para evitar consultas N+1.
         if ($this->status === 'MANUFACTURA' || $this->status === 'ACONDICIONAMIENTO' || ($activity && $activity->subProcess?->process?->name === 'Manufactura')) {
 
             // a. Conciliación (Paso Final de Manufactura)
-            if ($this->opMaterialReconciliations()->whereNotNull('signed_at')->exists()) {
+            $hasSignedReconciliation = array_key_exists('has_signed_reconciliation', $this->attributes)
+                ? (bool) $this->attributes['has_signed_reconciliation']
+                : ($this->relationLoaded('opMaterialReconciliations')
+                    ? $this->opMaterialReconciliations->contains(fn ($r) => !is_null($r->signed_at))
+                    : $this->opMaterialReconciliations()->whereNotNull('signed_at')->exists());
+
+            if ($hasSignedReconciliation) {
                 return [
                     'proceso'    => 'Manufactura',
                     'subproceso' => 'Conciliación Materiales',
@@ -368,7 +375,21 @@ class ProductionOrder extends Model
             }
 
             // b. Acondicionado / Empaque
-            if ($this->packagingResult()->exists() || $this->packagingWeightControls()->exists()) {
+            $hasPackagingResult = array_key_exists('has_packaging_result', $this->attributes)
+                ? (bool) $this->attributes['has_packaging_result']
+                : ($this->relationLoaded('packagingResult')
+                    ? !is_null($this->packagingResult)
+                    : $this->packagingResult()->exists());
+
+            $hasPackagingWeight = $hasPackagingResult
+                ? true
+                : (array_key_exists('has_packaging_weight_controls', $this->attributes)
+                    ? (bool) $this->attributes['has_packaging_weight_controls']
+                    : ($this->relationLoaded('packagingWeightControls')
+                        ? $this->packagingWeightControls->isNotEmpty()
+                        : $this->packagingWeightControls()->exists()));
+
+            if ($hasPackagingResult || $hasPackagingWeight) {
                 return [
                     'proceso'    => 'Manufactura',
                     'subproceso' => 'Acondicionado',
@@ -377,7 +398,13 @@ class ProductionOrder extends Model
             }
 
             // c. Fabricación (Ejecución de pasos)
-            if ($this->manufacturingExecutions()->exists()) {
+            $hasManufacturingExecs = array_key_exists('has_manufacturing_executions', $this->attributes)
+                ? (bool) $this->attributes['has_manufacturing_executions']
+                : ($this->relationLoaded('manufacturingExecutions')
+                    ? $this->manufacturingExecutions->isNotEmpty()
+                    : $this->manufacturingExecutions()->exists());
+
+            if ($hasManufacturingExecs) {
                 return [
                     'proceso'    => 'Manufactura',
                     'subproceso' => 'Fabricación',
@@ -386,7 +413,13 @@ class ProductionOrder extends Model
             }
 
             // d. Dispensación (Pesaje de materias primas)
-            if ($this->dispensing()->exists()) {
+            $hasDispensing = array_key_exists('has_dispensing', $this->attributes)
+                ? (bool) $this->attributes['has_dispensing']
+                : ($this->relationLoaded('dispensing')
+                    ? !is_null($this->dispensing)
+                    : $this->dispensing()->exists());
+
+            if ($hasDispensing) {
                 return [
                     'proceso'    => 'Manufactura',
                     'subproceso' => 'Dispensación',
@@ -395,7 +428,10 @@ class ProductionOrder extends Model
             }
 
             // e. Despejes de Línea (Detecta el área del último despeje)
-            $lastClearance = $this->lineClearances()->latest()->first();
+            $lastClearance = $this->relationLoaded('lineClearances')
+                ? $this->lineClearances->sortByDesc('created_at')->first()
+                : $this->lineClearances()->latest()->first();
+
             if ($lastClearance) {
                 $areaMap = [
                     'dispensacion'  => 'Dispensación',

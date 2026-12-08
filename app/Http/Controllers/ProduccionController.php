@@ -104,6 +104,8 @@ class ProduccionController extends Controller
                         }
 
                         Cache::forget('maquila_active_maquiladores_list');
+                        Cache::forget('maquiladores_activos_v1');
+                        Cache::forget('aurotrace_product_maquiladores_names_v1');
                     } catch (\Throwable $e) {
                         Log::warning('ensurePlanningSchema maquiladores sync notice: ' . $e->getMessage());
                     }
@@ -159,24 +161,26 @@ class ProduccionController extends Controller
     }
 
     /**
-     * Obtiene el listado limpio de maquiladores activos.
+     * Obtiene el listado limpio de maquiladores activos (cacheado 5 min para evitar queries en Supabase).
      */
     protected function getActiveMaquiladores()
     {
-        try {
-            $query = Maquilador::query()->orderBy('nombre');
-            if (DB::getDriverName() === 'pgsql') {
-                $query->whereRaw('"activo" IS NOT FALSE')
-                    ->whereRaw('"nombre" !~ \'^[0-9]\'');
-            } else {
-                $query->where('activo', '!=', false);
-            }
+        return Cache::remember('maquiladores_activos_v1', 300, function () {
+            try {
+                $query = Maquilador::query()->orderBy('nombre');
+                if (DB::getDriverName() === 'pgsql') {
+                    $query->whereRaw('"activo" IS NOT FALSE')
+                        ->whereRaw('"nombre" !~ \'^[0-9]\'');
+                } else {
+                    $query->where('activo', '!=', false);
+                }
 
-            return $query->whereNotIn('nombre', ['4 MILLONES', '24 G', '5 ML', '5 KG', '200 L'])->get();
-        } catch (\Throwable $e) {
-            Log::warning('Error cargando maquiladores: ' . $e->getMessage());
-            return collect();
-        }
+                return $query->whereNotIn('nombre', ['4 MILLONES', '24 G', '5 ML', '5 KG', '200 L'])->get();
+            } catch (\Throwable $e) {
+                Log::warning('Error cargando maquiladores: ' . $e->getMessage());
+                return collect();
+            }
+        });
     }
 
     /**
@@ -196,91 +200,117 @@ class ProduccionController extends Controller
             ? (string) ((int) $rawKpiYear)
             : 'all';
 
-        // Calcular años disponibles para el selector de KPIs
-        $yearDates = DB::table('maquila_production_orders')
-            ->whereNull('deleted_at')
-            ->select('fecha_planeacion', 'fecha_creacion', 'fecha_envio_maquila', 'fecha_fabricacion', 'created_at')
-            ->get();
+        $cacheVer = MaquilaProductionOrder::cacheVersion();
 
-        $kpiYearsSet = [Carbon::now()->year => true];
-        foreach ($yearDates as $row) {
-            foreach (['fecha_planeacion', 'fecha_creacion', 'fecha_envio_maquila', 'fecha_fabricacion', 'created_at'] as $col) {
-                $val = $row->{$col} ?? null;
-                if (!empty($val) && preg_match('/^(\d{4})/', (string) $val, $m)) {
-                    $y = (int) $m[1];
-                    if ($y >= 2000 && $y <= 2100) {
-                        $kpiYearsSet[$y] = true;
-                        break;
+        // 1. Años disponibles (cacheado y compartido por versión)
+        $availableKpiYears = Cache::remember("aurotrace_prod_available_years_{$cacheVer}", 120, function () {
+            $yearDates = DB::table('maquila_production_orders')
+                ->whereNull('deleted_at')
+                ->select('fecha_planeacion', 'fecha_creacion', 'fecha_envio_maquila', 'fecha_fabricacion', 'created_at')
+                ->get();
+
+            $kpiYearsSet = [Carbon::now()->year => true];
+            foreach ($yearDates as $row) {
+                foreach (['fecha_planeacion', 'fecha_creacion', 'fecha_envio_maquila', 'fecha_fabricacion', 'created_at'] as $col) {
+                    $val = $row->{$col} ?? null;
+                    if (!empty($val) && preg_match('/^(\d{4})/', (string) $val, $m)) {
+                        $y = (int) $m[1];
+                        if ($y >= 2000 && $y <= 2100) {
+                            $kpiYearsSet[$y] = true;
+                            break;
+                        }
                     }
                 }
             }
-        }
-        $availableKpiYears = array_keys($kpiYearsSet);
-        rsort($availableKpiYears);
+            $years = array_keys($kpiYearsSet);
+            rsort($years);
 
-        // 1B. KPIs globales consolidados (1 sola consulta, filtrable por año o Todo)
-        $cutoffDestruccion = Carbon::now()->format('Y-m') . '-31';
-        $kpiQuery = DB::table('maquila_production_orders')
-            ->whereNull('deleted_at');
+            return $years;
+        });
 
-        if ($kpiYear !== 'all') {
-            $yStart = "{$kpiYear}-01-01";
-            $yEnd = "{$kpiYear}-12-31";
-            $kpiQuery->where(function ($q) use ($kpiYear, $yStart, $yEnd) {
-                $q->whereBetween('fecha_planeacion', [$yStart, $yEnd])
-                    ->orWhereBetween('fecha_creacion', [$yStart, $yEnd])
-                    ->orWhereBetween('fecha_envio_maquila', [$yStart, $yEnd])
-                    ->orWhere('fecha_fabricacion', 'like', "{$kpiYear}%")
-                    ->orWhere(function ($q2) use ($yStart, $yEnd) {
-                        $q2->whereNull('fecha_planeacion')
-                            ->whereNull('fecha_creacion')
-                            ->whereNull('fecha_envio_maquila')
-                            ->where(function ($q3) {
-                                $q3->whereNull('fecha_fabricacion')->orWhere('fecha_fabricacion', '');
-                            })
-                            ->whereBetween('created_at', ["{$yStart} 00:00:00", "{$yEnd} 23:59:59"]);
-                    });
-            });
-        }
+        // 1B. KPIs globales + volúmenes planeados consolidados en 1 sola consulta SQL cacheada
+        $kpiBundle = Cache::remember("aurotrace_prod_kpis_{$cacheVer}_{$kpiYear}", 120, function () use ($kpiYear) {
+            $cutoffDestruccion = Carbon::now()->format('Y-m') . '-31';
+            $kpiQuery = DB::table('maquila_production_orders')
+                ->whereNull('deleted_at');
 
-        $kpisRaw = $kpiQuery
-            ->selectRaw("
-                COUNT(*) as total_general,
-                COUNT(CASE WHEN estado = 'PLANEADA' THEN 1 END) as planeadas,
-                COUNT(CASE WHEN estado = 'POR GENERAR' THEN 1 END) as por_generar,
-                COUNT(CASE WHEN estado IN ('OP CREADA', 'borrador') THEN 1 END) as op_creada,
-                COUNT(CASE WHEN estado IN ('OP EN PRODUCCION', 'enviada_a_maquila', 'en_proceso', 'entrega_parcial') THEN 1 END) as en_produccion,
-                COUNT(CASE WHEN estado IN ('OP TERMINADA - BR PENDIENTE', 'completada_pendiente_liquidacion') THEN 1 END) as br_pendiente,
-                COUNT(CASE WHEN estado = 'BR REVISION DT' THEN 1 END) as br_dt,
-                COUNT(CASE WHEN estado = 'BR REVISION CALIDAD' THEN 1 END) as br_qa,
-                COUNT(CASE WHEN estado IN ('BR CERRADO', 'liquidada', 'cerrada_tecnicamente') THEN 1 END) as br_cerrado,
-                COUNT(CASE WHEN estado = 'BR ABIERTO' THEN 1 END) as br_abierto,
-                COUNT(CASE WHEN estado = 'BR DESTRUIDO' THEN 1 END) as br_destruido,
-                COUNT(CASE WHEN estado NOT IN ('PLANEADA', 'POR GENERAR') THEN 1 END) as total_control_op,
-                COUNT(CASE WHEN estado != 'BR DESTRUIDO' AND estado NOT IN ('PLANEADA', 'POR GENERAR') AND fecha_destruccion_br IS NOT NULL AND fecha_destruccion_br != '' AND fecha_destruccion_br <= ? THEN 1 END) as para_destruccion,
-                AVG(CASE WHEN rendimiento_real IS NOT NULL AND rendimiento_real > 0 THEN rendimiento_real END) as avg_yield
-            ", [$cutoffDestruccion])
-            ->first();
+            if ($kpiYear !== 'all') {
+                $yStart = "{$kpiYear}-01-01";
+                $yEnd = "{$kpiYear}-12-31";
+                $kpiQuery->where(function ($q) use ($kpiYear, $yStart, $yEnd) {
+                    $q->whereBetween('fecha_planeacion', [$yStart, $yEnd])
+                        ->orWhereBetween('fecha_creacion', [$yStart, $yEnd])
+                        ->orWhereBetween('fecha_envio_maquila', [$yStart, $yEnd])
+                        ->orWhere('fecha_fabricacion', 'like', "{$kpiYear}%")
+                        ->orWhere(function ($q2) use ($yStart, $yEnd) {
+                            $q2->whereNull('fecha_planeacion')
+                                ->whereNull('fecha_creacion')
+                                ->whereNull('fecha_envio_maquila')
+                                ->where(function ($q3) {
+                                    $q3->whereNull('fecha_fabricacion')->orWhere('fecha_fabricacion', '');
+                                })
+                                ->whereBetween('created_at', ["{$yStart} 00:00:00", "{$yEnd} 23:59:59"]);
+                        });
+                });
+            }
 
-        $kpis = [
-            'total_general' => (int) ($kpisRaw->total_general ?? 0),
-            'planeadas' => (int) ($kpisRaw->planeadas ?? 0),
-            'por_generar' => (int) ($kpisRaw->por_generar ?? 0),
-            'op_creada' => (int) ($kpisRaw->op_creada ?? 0),
-            'en_produccion' => (int) ($kpisRaw->en_produccion ?? 0),
-            'br_pendiente' => (int) ($kpisRaw->br_pendiente ?? 0),
-            'br_dt' => (int) ($kpisRaw->br_dt ?? 0),
-            'br_qa' => (int) ($kpisRaw->br_qa ?? 0),
-            'br_cerrado' => (int) ($kpisRaw->br_cerrado ?? 0),
-            'br_abierto' => (int) ($kpisRaw->br_abierto ?? 0),
-            'br_destruido' => (int) ($kpisRaw->br_destruido ?? 0),
-            'total_control_op' => (int) ($kpisRaw->total_control_op ?? 0),
-            'para_destruccion' => (int) ($kpisRaw->para_destruccion ?? 0),
-            'avg_yield' => round((float) ($kpisRaw->avg_yield ?? 0), 1),
-        ];
+            $kpisRaw = $kpiQuery
+                ->selectRaw("
+                    COUNT(*) as total_general,
+                    COUNT(CASE WHEN estado = 'PLANEADA' THEN 1 END) as planeadas,
+                    COUNT(CASE WHEN estado = 'POR GENERAR' THEN 1 END) as por_generar,
+                    COUNT(CASE WHEN estado IN ('OP CREADA', 'borrador') THEN 1 END) as op_creada,
+                    COUNT(CASE WHEN estado IN ('OP EN PRODUCCION', 'enviada_a_maquila', 'en_proceso', 'entrega_parcial') THEN 1 END) as en_produccion,
+                    COUNT(CASE WHEN estado IN ('OP TERMINADA - BR PENDIENTE', 'completada_pendiente_liquidacion') THEN 1 END) as br_pendiente,
+                    COUNT(CASE WHEN estado = 'BR REVISION DT' THEN 1 END) as br_dt,
+                    COUNT(CASE WHEN estado = 'BR REVISION CALIDAD' THEN 1 END) as br_qa,
+                    COUNT(CASE WHEN estado IN ('BR CERRADO', 'liquidada', 'cerrada_tecnicamente') THEN 1 END) as br_cerrado,
+                    COUNT(CASE WHEN estado = 'BR ABIERTO' THEN 1 END) as br_abierto,
+                    COUNT(CASE WHEN estado = 'BR DESTRUIDO' THEN 1 END) as br_destruido,
+                    COUNT(CASE WHEN estado NOT IN ('PLANEADA', 'POR GENERAR') THEN 1 END) as total_control_op,
+                    COUNT(CASE WHEN estado != 'BR DESTRUIDO' AND estado NOT IN ('PLANEADA', 'POR GENERAR') AND fecha_destruccion_br IS NOT NULL AND fecha_destruccion_br != '' AND fecha_destruccion_br <= ? THEN 1 END) as para_destruccion,
+                    AVG(CASE WHEN rendimiento_real IS NOT NULL AND rendimiento_real > 0 THEN rendimiento_real END) as avg_yield
+                ", [$cutoffDestruccion])
+                ->first();
+
+            // Volúmenes planeados totales en 1 sola consulta agregada (independiente del año seleccionado)
+            $volRaw = DB::table('maquila_production_orders')
+                ->whereNull('deleted_at')
+                ->where('estado', 'PLANEADA')
+                ->selectRaw("
+                    SUM(CASE WHEN unidad_medida = 'KG' THEN COALESCE(tamano_lote, 0) ELSE 0 END) as vol_kg,
+                    SUM(CASE WHEN unidad_medida = 'L' THEN COALESCE(tamano_lote, 0) ELSE 0 END) as vol_l
+                ")
+                ->first();
+
+            return [
+                'kpis' => [
+                    'total_general'    => (int) ($kpisRaw->total_general ?? 0),
+                    'planeadas'        => (int) ($kpisRaw->planeadas ?? 0),
+                    'por_generar'      => (int) ($kpisRaw->por_generar ?? 0),
+                    'op_creada'        => (int) ($kpisRaw->op_creada ?? 0),
+                    'en_produccion'    => (int) ($kpisRaw->en_produccion ?? 0),
+                    'br_pendiente'     => (int) ($kpisRaw->br_pendiente ?? 0),
+                    'br_dt'            => (int) ($kpisRaw->br_dt ?? 0),
+                    'br_qa'            => (int) ($kpisRaw->br_qa ?? 0),
+                    'br_cerrado'       => (int) ($kpisRaw->br_cerrado ?? 0),
+                    'br_abierto'       => (int) ($kpisRaw->br_abierto ?? 0),
+                    'br_destruido'     => (int) ($kpisRaw->br_destruido ?? 0),
+                    'total_control_op' => (int) ($kpisRaw->total_control_op ?? 0),
+                    'para_destruccion' => (int) ($kpisRaw->para_destruccion ?? 0),
+                    'avg_yield'        => round((float) ($kpisRaw->avg_yield ?? 0), 1),
+                ],
+                'volumen_kg' => (float) ($volRaw->vol_kg ?? 0),
+                'volumen_l'  => (float) ($volRaw->vol_l ?? 0),
+            ];
+        });
+
+        $kpis = $kpiBundle['kpis'];
+        $volumenPlaneadoKg = $kpiBundle['volumen_kg'];
+        $volumenPlaneadoL = $kpiBundle['volumen_l'];
 
         // 2. Datos del Diagrama de Gantt (SOLO órdenes nuevas que tengan registros en maquila_order_stage_logs)
-        $ganttOrders = MaquilaProductionOrder::with(['maquilador', 'items', 'stageLogs'])
+        $ganttOrders = MaquilaProductionOrder::with(['maquilador:id,nombre', 'items', 'stageLogs'])
             ->whereHas('stageLogs')
             ->orderByDesc('id')
             ->get();
@@ -296,31 +326,28 @@ class ProduccionController extends Controller
         }
 
         // 3. Resúmenes inferiores (4 bloques articulados)
-        $resumenPlaneacion = MaquilaProductionOrder::with(['maquilador', 'items'])
+        $resumenPlaneacion = MaquilaProductionOrder::with(['maquilador:id,nombre', 'items'])
             ->planeadas()
             ->orderByRaw("CASE UPPER(COALESCE(prioridad, 'MEDIA')) WHEN 'CRITICA' THEN 1 WHEN 'ALTA' THEN 2 WHEN 'MEDIA' THEN 3 ELSE 4 END")
             ->latest('id')
             ->limit(6)
             ->get();
 
-        $volumenPlaneadoKg = (float) MaquilaProductionOrder::planeadas()->where('unidad_medida', 'KG')->sum('tamano_lote');
-        $volumenPlaneadoL = (float) MaquilaProductionOrder::planeadas()->where('unidad_medida', 'L')->sum('tamano_lote');
-
-        $resumenGeneracion = MaquilaProductionOrder::with(['maquilador', 'items'])
+        $resumenGeneracion = MaquilaProductionOrder::with(['maquilador:id,nombre', 'items'])
             ->porGenerar()
             ->orderByRaw("CASE UPPER(COALESCE(prioridad, 'MEDIA')) WHEN 'CRITICA' THEN 1 WHEN 'ALTA' THEN 2 WHEN 'MEDIA' THEN 3 ELSE 4 END")
             ->latest('id')
             ->limit(6)
             ->get();
 
-        $resumenControlOp = MaquilaProductionOrder::with(['maquilador', 'items'])
+        $resumenControlOp = MaquilaProductionOrder::with(['maquilador:id,nombre', 'items.deliveries'])
             ->enControlOp()
             ->whereIn('estado', ['OP CREADA', 'borrador', 'OP EN PRODUCCION', 'enviada_a_maquila', 'en_proceso', 'entrega_parcial'])
             ->latest('id')
             ->limit(6)
             ->get();
 
-        $resumenBatchRecords = MaquilaProductionOrder::with(['maquilador'])
+        $resumenBatchRecords = MaquilaProductionOrder::with(['maquilador:id,nombre'])
             ->enControlOp()
             ->whereIn('estado', ['OP TERMINADA - BR PENDIENTE', 'BR REVISION DT', 'BR REVISION CALIDAD', 'BR ABIERTO', 'BR CERRADO'])
             ->latest('updated_at')

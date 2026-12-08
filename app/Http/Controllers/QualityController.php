@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use App\Models\MaquilaProductionOrder;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -37,19 +38,19 @@ class QualityController extends Controller
 
         // 1. Solicitudes PENDIENTES de aprobación por Calidad (Estado = BR REVISION CALIDAD)
         $solicitudesPendientes = MaquilaProductionOrder::where('estado', 'BR REVISION CALIDAD')
-            ->with(['maquilador', 'items', 'dtUser', 'creator'])
+            ->with(['maquilador:id,nombre', 'items.deliveries', 'dtUser:id,name', 'creator:id,name'])
             ->orderBy('updated_at', 'desc')
             ->get();
 
         // 2. Lotes próximos en revisión por DT (Estado = BR REVISION DT)
         $enRevisionDt = MaquilaProductionOrder::where('estado', 'BR REVISION DT')
-            ->with(['maquilador', 'items'])
+            ->with(['maquilador:id,nombre', 'items.deliveries'])
             ->orderBy('updated_at', 'desc')
             ->get();
 
         // 3. Lotes Liberados / Cerrados Formalmente (Estado = BR CERRADO)
         $lotesLiberados = MaquilaProductionOrder::where('estado', 'BR CERRADO')
-            ->with(['maquilador', 'qaUser', 'dtUser'])
+            ->with(['maquilador:id,nombre', 'qaUser:id,name', 'dtUser:id,name'])
             ->orderBy('fecha_liberacion_br', 'desc')
             ->orderBy('updated_at', 'desc')
             ->take(25)
@@ -57,7 +58,7 @@ class QualityController extends Controller
 
         // 4. Lotes con Hallazgos / Observaciones (Estado = BR ABIERTO)
         $lotesAbiertos = MaquilaProductionOrder::where('estado', 'BR ABIERTO')
-            ->with(['maquilador', 'qaUser', 'dtUser'])
+            ->with(['maquilador:id,nombre', 'qaUser:id,name', 'dtUser:id,name'])
             ->orderBy('updated_at', 'desc')
             ->get();
 
@@ -65,7 +66,7 @@ class QualityController extends Controller
         $searchQuery = trim($request->input('buscar', ''));
         $filtroEstado = trim($request->input('filtro_estado', ''));
 
-        $queryBr = MaquilaProductionOrder::with(['maquilador', 'qaUser', 'items']);
+        $queryBr = MaquilaProductionOrder::with(['maquilador:id,nombre', 'qaUser:id,name', 'items.deliveries']);
         $likeOp = DB::connection()->getDriverName() === 'pgsql' ? 'ILIKE' : 'LIKE';
 
         if (!empty($searchQuery)) {
@@ -94,13 +95,29 @@ class QualityController extends Controller
 
         $todosBatchRecords = $queryBr->orderBy('op', 'desc')->paginate(20)->withQueryString();
 
-        // Conteos para KPIs del Header
+        // Conteos para KPIs del Header consolidados en 1 sola consulta cacheada por versión
+        $cacheVer = MaquilaProductionOrder::cacheVersion();
+        $qaCounts = Cache::remember("aurotrace_qa_counts_{$cacheVer}", 120, function () {
+            $raw = DB::table('maquila_production_orders')
+                ->whereNull('deleted_at')
+                ->selectRaw("
+                    COUNT(CASE WHEN estado = 'BR CERRADO' THEN 1 END) as liberados_total,
+                    COUNT(CASE WHEN posicion_archivo_fisico IS NOT NULL AND posicion_archivo_fisico != '' THEN 1 END) as total_archivados_rack
+                ")
+                ->first();
+
+            return [
+                'liberados_total'       => (int) ($raw->liberados_total ?? 0),
+                'total_archivados_rack' => (int) ($raw->total_archivados_rack ?? 0),
+            ];
+        });
+
         $kpis = [
             'pendientes_calidad'    => $solicitudesPendientes->count(),
             'en_revision_dt'        => $enRevisionDt->count(),
-            'liberados_total'       => MaquilaProductionOrder::where('estado', 'BR CERRADO')->count(),
+            'liberados_total'       => $qaCounts['liberados_total'],
             'abiertos_observados'   => $lotesAbiertos->count(),
-            'total_archivados_rack' => MaquilaProductionOrder::whereNotNull('posicion_archivo_fisico')->where('posicion_archivo_fisico', '!=', '')->count(),
+            'total_archivados_rack' => $qaCounts['total_archivados_rack'],
         ];
 
         return view('calidad.index', compact(

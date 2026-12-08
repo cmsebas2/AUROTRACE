@@ -419,13 +419,90 @@ class User extends Authenticatable
     }
 
     /**
+     * Caché en memoria por petición del mapa completo Rol -> Permisos
+     * para evitar repetir consultas a Supabase en cada llamada a `hasPermission()` o scopes.
+     *
+     * @var array<string, array{name: string, permissions: array<int, string>}>|null
+     */
+    protected static ?array $rbacRoleMapCache = null;
+
+    /**
+     * Obtiene el mapa completo de roles y sus permisos (cacheado en memoria + Cache store 5 min).
+     *
+     * @return array<string, array{names: array<int, string>, permissions: array<int, string>}>
+     */
+    public static function getCachedRbacRoleMap(): array
+    {
+        if (self::$rbacRoleMapCache !== null) {
+            return self::$rbacRoleMapCache;
+        }
+
+        try {
+            self::$rbacRoleMapCache = \Illuminate\Support\Facades\Cache::remember('aurotrace_rbac_role_map_v2', 300, function () {
+                $map = [];
+                $roles = Role::with('permissions:id,name')->get(['id', 'name']);
+                foreach ($roles as $role) {
+                    $key = mb_strtolower(trim((string) $role->name));
+                    $perms = $role->permissions->pluck('name')->all();
+                    if (isset($map[$key])) {
+                        $map[$key]['names'] = array_values(array_unique(array_merge($map[$key]['names'], [$role->name])));
+                        $map[$key]['permissions'] = array_values(array_unique(array_merge($map[$key]['permissions'], $perms)));
+                    } else {
+                        $map[$key] = [
+                            'names'       => [$role->name],
+                            'permissions' => $perms,
+                        ];
+                    }
+                }
+                return $map;
+            });
+        } catch (\Throwable $e) {
+            self::$rbacRoleMapCache = [];
+        }
+
+        return self::$rbacRoleMapCache;
+    }
+
+    /**
+     * Limpia el caché RBAC cuando se crean, editan o sincronizan roles y permisos.
+     */
+    public static function flushRbacCache(): void
+    {
+        self::$rbacRoleMapCache = null;
+        try {
+            \Illuminate\Support\Facades\Cache::forget('aurotrace_rbac_role_map_v2');
+        } catch (\Throwable $e) {}
+    }
+
+    /**
+     * Obtiene los nombres de roles que poseen un permiso dado desde el mapa cacheado.
+     *
+     * @return array<int, string>
+     */
+    protected static function roleNamesHavingPermission(string $permissionName): array
+    {
+        $names = [];
+        foreach (self::getCachedRbacRoleMap() as $entry) {
+            if (in_array($permissionName, $entry['permissions'], true)) {
+                foreach ($entry['names'] as $n) {
+                    $names[] = $n;
+                }
+            }
+        }
+        return array_values(array_unique($names));
+    }
+
+    /**
      * Scope dinámico: Filtra usuarios cuyo rol posea un permiso específico.
      */
     public function scopeWithPermission($query, $permissionName)
     {
-        $roles = Role::whereHas('permissions', function ($q) use ($permissionName) {
-            $q->where('name', $permissionName);
-        })->pluck('name');
+        $roles = self::roleNamesHavingPermission((string) $permissionName);
+        if (empty($roles)) {
+            $roles = Role::whereHas('permissions', function ($q) use ($permissionName) {
+                $q->where('name', $permissionName);
+            })->pluck('name')->all();
+        }
 
         return $query->whereIn('role', $roles);
     }
@@ -435,10 +512,7 @@ class User extends Authenticatable
      */
     public function scopeOperarios($query)
     {
-        $roles = Role::whereHas('permissions', function ($q) {
-            $q->where('name', 'registrar_manufactura_y_pesaje');
-        })->pluck('name')->toArray();
-
+        $roles = self::roleNamesHavingPermission('registrar_manufactura_y_pesaje');
         $roles = array_unique(array_merge($roles, ['OPERARIO', 'Operario', 'operario', 'ADMIN', 'admin']));
 
         return $query->whereIn('role', $roles);
@@ -449,10 +523,7 @@ class User extends Authenticatable
      */
     public function scopeCalidad($query)
     {
-        $roles = Role::whereHas('permissions', function ($q) {
-            $q->where('name', 'verificacion_controles_en_proceso');
-        })->pluck('name')->toArray();
-
+        $roles = self::roleNamesHavingPermission('verificacion_controles_en_proceso');
         $roles = array_unique(array_merge($roles, [
             'CALIDAD', 'Calidad', 'calidad',
             'INSPECTOR DE CALIDAD', 'DIRECTOR DE ASEGURAMIENTO Y CONTROL DE CALIDAD',
@@ -504,28 +575,26 @@ class User extends Authenticatable
 
     /**
      * Obtiene la lista de nombres de permisos que posee el rol del usuario.
+     * Usa el mapa RBAC cacheado (memoria + Cache store) para 0 consultas repetidas en Supabase.
      */
     public function getRolePermissionNames(): array
     {
-        static $rolePermissionsCache = [];
         $roleKey = mb_strtolower(trim($this->role ?? ''));
 
         if ($this->hasRole(['ADMIN', 'Administrador', 'admin', 'SUPERADMIN', 'DIRECCION TECNICA', 'DIRECCIÓN TÉCNICA', 'DIRECTOR TECNICO Y DE PRODUCCION'])) {
             return array_keys(self::flatPermissionCatalog());
         }
 
-        if (!isset($rolePermissionsCache[$roleKey])) {
-            try {
-                $role = Role::with('permissions')
-                    ->whereRaw('LOWER(name) = ?', [$roleKey])
-                    ->first();
-                $rolePermissionsCache[$roleKey] = $role ? $role->permissions->pluck('name')->all() : [];
-            } catch (\Throwable $e) {
-                $rolePermissionsCache[$roleKey] = [];
-            }
+        if ($roleKey === '') {
+            return [];
         }
 
-        return $rolePermissionsCache[$roleKey];
+        $roleMap = self::getCachedRbacRoleMap();
+        if (isset($roleMap[$roleKey])) {
+            return $roleMap[$roleKey]['permissions'];
+        }
+
+        return [];
     }
 
     /**

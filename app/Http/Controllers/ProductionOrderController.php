@@ -53,19 +53,11 @@ class ProductionOrderController extends Controller
         if ($lote) {
             $op = ProductionOrder::where('lote', $lote)
                 ->with([
-                    'product',
+                    'product.ingredients',
                     'opMaterialReconciliations',
                     'opPresentations.presentation',
                 ])
                 ->firstOrFail();
-
-            // Johann v9.2: Carga forzada y refresco de relaciones para asegurar datos finales en el PDF
-            $op->refresh();
-            $op->load([
-                'product.ingredients',
-                'opMaterialReconciliations',
-                'opPresentations.presentation'
-            ]);
 
             $explosionData = $op->opMaterialReconciliations->map(function ($m) {
                 return [
@@ -83,9 +75,16 @@ class ProductionOrderController extends Controller
             return view('batch.verificar-op', compact('op', 'explosionData'));
         }
 
-        // ── MODO CREACIÓN: formulario limpio ─────────────────────────────
-        $productos      = Product::with(['presentations', 'ingredients'])->where('status', 'ACTIVO')->get();
-        $presentaciones = ProductPresentation::all();
+        // ── MODO CREACIÓN: formulario limpio (excluye blobs base64 de `image` para reducir payload) ──
+        $productos = Product::select([
+                'id', 'name', 'ica_license', 'pharmaceutical_form',
+                'presentation', 'vigencia_meses', 'base_batch_size', 'base_unit',
+                'formula_maestra', 'status', 'active_ingredient_concentration',
+            ])
+            ->with(['presentations', 'ingredients'])
+            ->where('status', 'ACTIVO')
+            ->get();
+        $presentaciones = $productos->flatMap->presentations->values();
         return view('batch.iniciar', compact('productos', 'presentaciones'));
     }
 
@@ -210,8 +209,14 @@ class ProductionOrderController extends Controller
                 // Borrar solo los que ya no están en la nueva explosión
                 $op->opMaterialReconciliations()->whereNotIn('material_code', $codigosEnExplosion)->delete();
 
+                // Precarga en 1 consulta de las reconciliaciones existentes (elimina N+1 en el bucle)
+                $existingReconsByCode = $op->opMaterialReconciliations()
+                    ->whereIn('material_code', $codigosEnExplosion)
+                    ->get()
+                    ->keyBy('material_code');
+
                 foreach ($explosion as $item) {
-                    $existingRecon = $op->opMaterialReconciliations()->where('material_code', $item['material_code'])->first();
+                    $existingRecon = $existingReconsByCode->get($item['material_code']);
 
                     // Johann v3.5: Extracción robusta de lotes
                     $loteMP = null;
@@ -360,7 +365,19 @@ class ProductionOrderController extends Controller
                   ->orWhereNull('codificado_aprobado_id')
                   ->orWhereNotNull('coas_aprobado_id');
             })
-            ->with(['product', 'opPresentations.presentation', 'lineClearances'])
+            ->with([
+                'product:id,name',
+                'opPresentations.presentation:id,name',
+                'lineClearances',
+                'activity.subProcess.process',
+            ])
+            ->withExists([
+                'opMaterialReconciliations as has_signed_reconciliation' => fn ($q) => $q->whereNotNull('signed_at'),
+                'packagingResult as has_packaging_result',
+                'packagingWeightControls as has_packaging_weight_controls',
+                'manufacturingExecutions as has_manufacturing_executions',
+                'dispensing as has_dispensing',
+            ])
             ->orderBy('created_at', 'desc')
             ->get();
 
@@ -373,7 +390,19 @@ class ProductionOrderController extends Controller
     public function indexActive()
     {
         $ops = ProductionOrder::active()
-            ->with(['product', 'opPresentations.presentation', 'lineClearances'])
+            ->with([
+                'product:id,name',
+                'opPresentations.presentation:id,name',
+                'lineClearances',
+                'activity.subProcess.process',
+            ])
+            ->withExists([
+                'opMaterialReconciliations as has_signed_reconciliation' => fn ($q) => $q->whereNotNull('signed_at'),
+                'packagingResult as has_packaging_result',
+                'packagingWeightControls as has_packaging_weight_controls',
+                'manufacturingExecutions as has_manufacturing_executions',
+                'dispensing as has_dispensing',
+            ])
             ->orderBy('created_at', 'desc')
             ->get();
 
@@ -793,11 +822,26 @@ class ProductionOrderController extends Controller
         try {
             // Johann v9.2: Refresco de modelo para capturar cambios persistidos segundos antes
             $op->refresh();
-            $op->load(['product.ingredients', 'opMaterialReconciliations', 'opPresentations.presentation']);
+            $op->load([
+                'product' => function ($q) {
+                    $q->select([
+                        'id', 'name', 'ica_license', 'pharmaceutical_form',
+                        'presentation', 'vigencia_meses', 'base_batch_size', 'base_unit',
+                        'formula_maestra', 'status', 'active_ingredient_concentration',
+                    ]);
+                },
+                'product.ingredients',
+                'product.presentations',
+                'opMaterialReconciliations',
+                'opPresentations.presentation',
+            ]);
 
-            $productos = Product::with(['presentations', 'ingredients'])->where('status', 'ACTIVO')->get();
-            $presentaciones = ProductPresentation::all();
-            $productApis = $op->product->ingredients->filter(fn($ing) => mb_strtoupper($ing->function) === 'API');
+            // Solo el producto del lote actual (evita cargar todo el catálogo y Base64 dentro del PDF)
+            $productos = $op->product ? collect([$op->product]) : collect();
+            $presentaciones = $op->product ? $op->product->presentations : collect();
+            $productApis = $op->product?->ingredients
+                ? $op->product->ingredients->filter(fn($ing) => mb_strtoupper((string) $ing->function) === 'API')
+                : collect();
             $is_pdf = true;
 
             $view = ($type === 'MASTER') ? 'batch-records.master-pdf' : 'batch.ajuste-activos';

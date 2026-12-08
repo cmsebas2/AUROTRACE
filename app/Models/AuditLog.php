@@ -97,6 +97,167 @@ class AuditLog extends Model
     }
 
     /**
+     * Cachés en memoria por petición para eliminar consultas N+1 al renderizar
+     * la bitácora forense (`getHumanReadableValues` y `getHumanDescriptionAttribute`).
+     *
+     * @var array<int, string>
+     */
+    protected static array $productNameCache = [];
+
+    /** @var array<int, string> */
+    protected static array $userNameCache = [];
+
+    /** @var array<int, array{lote: ?string, product_id: ?int, product_name: ?string}> */
+    protected static array $productionOrderCache = [];
+
+    /**
+     * Precarga en lote (máximo 3 consultas IN) los nombres de productos, usuarios y OPs
+     * referenciados por una colección de AuditLogs, eliminando N+1 en `/users`, `/dashboard` y `/genealogia`.
+     *
+     * @param iterable<int, self> $logs
+     */
+    public static function preloadHumanContext(iterable $logs): void
+    {
+        $productIds = [];
+        $userIds = [];
+        $opIds = [];
+
+        foreach ($logs as $log) {
+            $newValues = is_string($log->new_values) ? json_decode($log->new_values, true) : null;
+            $oldValues = is_string($log->old_values) ? json_decode($log->old_values, true) : null;
+
+            foreach ([$newValues, $oldValues] as $bag) {
+                if (!is_array($bag)) {
+                    continue;
+                }
+                if (isset($bag['product_id']) && is_numeric($bag['product_id'])) {
+                    $pid = (int) $bag['product_id'];
+                    if (!array_key_exists($pid, self::$productNameCache)) {
+                        $productIds[$pid] = $pid;
+                    }
+                }
+                foreach (['realizado_id', 'verificado_id'] as $uKey) {
+                    if (isset($bag[$uKey]) && is_numeric($bag[$uKey])) {
+                        $uid = (int) $bag[$uKey];
+                        if (!array_key_exists($uid, self::$userNameCache)) {
+                            $userIds[$uid] = $uid;
+                        }
+                    }
+                }
+            }
+
+            if ($log->model_id && (str_contains((string) $log->model_type, 'ProductionOrder') || str_contains(mb_strtoupper((string) $log->reason, 'UTF-8'), 'LOTE'))) {
+                $lote = $newValues['lote'] ?? $oldValues['lote'] ?? null;
+                $pid = $newValues['product_id'] ?? $oldValues['product_id'] ?? null;
+                if (!$lote || !$pid) {
+                    $oid = (int) $log->model_id;
+                    if (!array_key_exists($oid, self::$productionOrderCache)) {
+                        $opIds[$oid] = $oid;
+                    }
+                }
+            }
+        }
+
+        if (!empty($opIds)) {
+            $ops = ProductionOrder::whereIn('id', array_values($opIds))
+                ->select('id', 'lote', 'product_id')
+                ->get();
+
+            foreach ($opIds as $oid) {
+                self::$productionOrderCache[$oid] = ['lote' => null, 'product_id' => null, 'product_name' => null];
+            }
+
+            foreach ($ops as $op) {
+                self::$productionOrderCache[(int) $op->id] = [
+                    'lote'         => $op->lote,
+                    'product_id'   => $op->product_id ? (int) $op->product_id : null,
+                    'product_name' => null,
+                ];
+                if ($op->product_id && !array_key_exists((int) $op->product_id, self::$productNameCache)) {
+                    $productIds[(int) $op->product_id] = (int) $op->product_id;
+                }
+            }
+        }
+
+        if (!empty($productIds)) {
+            foreach ($productIds as $pid) {
+                self::$productNameCache[$pid] = "ID: {$pid}";
+            }
+            $products = Product::whereIn('id', array_values($productIds))
+                ->pluck('name', 'id');
+            foreach ($products as $id => $name) {
+                self::$productNameCache[(int) $id] = (string) $name;
+            }
+        }
+
+        if (!empty($opIds)) {
+            foreach ($opIds as $oid) {
+                $pid = self::$productionOrderCache[$oid]['product_id'] ?? null;
+                if ($pid && isset(self::$productNameCache[$pid]) && !str_starts_with(self::$productNameCache[$pid], 'ID: ')) {
+                    self::$productionOrderCache[$oid]['product_name'] = self::$productNameCache[$pid];
+                }
+            }
+        }
+
+        if (!empty($userIds)) {
+            foreach ($userIds as $uid) {
+                self::$userNameCache[$uid] = "ID: {$uid}";
+            }
+            $users = User::withTrashed()
+                ->whereIn('id', array_values($userIds))
+                ->pluck('name', 'id');
+            foreach ($users as $id => $name) {
+                self::$userNameCache[(int) $id] = (string) $name;
+            }
+        }
+    }
+
+    protected static function resolveProductName($id): string
+    {
+        $pid = (int) $id;
+        if (!array_key_exists($pid, self::$productNameCache)) {
+            $name = Product::where('id', $pid)->value('name');
+            self::$productNameCache[$pid] = $name ? (string) $name : "ID: {$pid}";
+        }
+        return self::$productNameCache[$pid];
+    }
+
+    protected static function resolveUserName($id): string
+    {
+        if (!is_numeric($id)) {
+            return "ID: {$id}";
+        }
+        $uid = (int) $id;
+        if (!array_key_exists($uid, self::$userNameCache)) {
+            $name = User::withTrashed()->where('id', $uid)->value('name');
+            self::$userNameCache[$uid] = $name ? (string) $name : "ID: {$uid}";
+        }
+        return self::$userNameCache[$uid];
+    }
+
+    protected static function resolveProductionOrderMeta($id): array
+    {
+        $oid = (int) $id;
+        if (!array_key_exists($oid, self::$productionOrderCache)) {
+            $op = ProductionOrder::where('id', $oid)->select('id', 'lote', 'product_id')->first();
+            if ($op) {
+                $pName = $op->product_id ? self::resolveProductName($op->product_id) : null;
+                if ($pName && str_starts_with($pName, 'ID: ')) {
+                    $pName = null;
+                }
+                self::$productionOrderCache[$oid] = [
+                    'lote'         => $op->lote,
+                    'product_id'   => $op->product_id ? (int) $op->product_id : null,
+                    'product_name' => $pName,
+                ];
+            } else {
+                self::$productionOrderCache[$oid] = ['lote' => null, 'product_id' => null, 'product_name' => null];
+            }
+        }
+        return self::$productionOrderCache[$oid];
+    }
+
+    /**
      * Traduce un JSON de cambios a un arreglo asociativo legible para auditores.
      */
     public function getHumanReadableValues($valuesJson)
@@ -113,15 +274,13 @@ class AuditLog extends Model
         foreach ($values as $key => $value) {
             $label = self::$fieldMap[$key] ?? ucwords(str_replace('_', ' ', $key));
 
-            // Resolución de IDs a Nombres legibles
+            // Resolución de IDs a Nombres legibles (usando caché en memoria sin N+1)
             if ($key === 'product_id' && is_numeric($value)) {
-                $product = Product::find($value);
-                $value = $product ? $product->name : "ID: $value";
+                $value = self::resolveProductName($value);
             }
 
             if ($key === 'realizado_id' || $key === 'verificado_id') {
-                $user = User::find($value);
-                $value = $user ? $user->name : "ID: $value";
+                $value = self::resolveUserName($value);
             }
 
             // Formateo de Fechas y Sellos de Tiempo
@@ -265,14 +424,21 @@ class AuditLog extends Model
                 $productId = $newValues['product_id'] ?? $oldValues['product_id'] ?? null;
 
                 if (!$lote || !$productId) {
-                    $op = ProductionOrder::find($this->model_id);
-                    if ($op) {
-                        $lote = $lote ?: $op->lote;
-                        $productName = $op->product->name ?? $productName;
+                    $opMeta = self::resolveProductionOrderMeta($this->model_id);
+                    $lote = $lote ?: ($opMeta['lote'] ?? null);
+                    if (!empty($opMeta['product_name'])) {
+                        $productName = $opMeta['product_name'];
+                    } elseif ($productId) {
+                        $resolved = self::resolveProductName($productId);
+                        if (!str_starts_with($resolved, 'ID: ')) {
+                            $productName = $resolved;
+                        }
                     }
                 } else {
-                    $prod = Product::find($productId);
-                    $productName = $prod ? $prod->name : $productName;
+                    $resolved = self::resolveProductName($productId);
+                    if (!str_starts_with($resolved, 'ID: ')) {
+                        $productName = $resolved;
+                    }
                 }
 
                 $entityName = "el lote " . ($lote ?: $this->model_id);

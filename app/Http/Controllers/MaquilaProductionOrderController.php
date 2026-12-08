@@ -180,6 +180,8 @@ class MaquilaProductionOrderController extends Controller
                     }
 
                     Cache::forget('maquila_active_maquiladores_list');
+                    Cache::forget('maquiladores_activos_v1');
+                    Cache::forget('aurotrace_product_maquiladores_names_v1');
                 }
             } catch (\Throwable $e) {
                 Log::warning('Error en ensureSchema: ' . $e->getMessage());
@@ -277,8 +279,9 @@ class MaquilaProductionOrderController extends Controller
             $orders = new \Illuminate\Pagination\LengthAwarePaginator([], 0, 50);
         }
 
-        // Métricas y KPIs de Planta consolidadas en 1 sola consulta SQL ultrarrápida (Sin Artisan::call en runtime)
-        $kpis = \Illuminate\Support\Facades\Cache::remember('maquila_dashboard_kpis_v1', 30, function () {
+        // Métricas y KPIs de Planta consolidadas en 1 sola consulta SQL ultrarrápida (con invalidación automática por versión)
+        $cacheVer = MaquilaProductionOrder::cacheVersion();
+        $kpis = \Illuminate\Support\Facades\Cache::remember("maquila_dashboard_kpis_{$cacheVer}", 120, function () {
             try {
                 $hasLeadTime = \Illuminate\Support\Facades\Cache::rememberForever('maquila_has_lead_time_col', function () {
                     return \Illuminate\Support\Facades\Schema::hasColumn('maquila_production_orders', 'lead_time_dias');
@@ -660,6 +663,7 @@ class MaquilaProductionOrderController extends Controller
         ]);
 
         $order = MaquilaProductionOrder::with('items')->findOrFail($id);
+        $itemsById = $order->items->keyBy('id');
 
         DB::beginTransaction();
         try {
@@ -668,7 +672,8 @@ class MaquilaProductionOrderController extends Controller
             foreach ($validated['cantidades'] as $itemId => $cantidad) {
                 $qty = (float) $cantidad;
                 if ($qty > 0) {
-                    $item = MaquilaItem::where('maquila_production_order_id', $order->id)->findOrFail($itemId);
+                    $item = $itemsById->get((int) $itemId)
+                        ?? MaquilaItem::where('maquila_production_order_id', $order->id)->findOrFail($itemId);
 
                     // Actualizar el número ESM si no lo tenía
                     if (empty($item->esm)) {
@@ -1337,11 +1342,29 @@ class MaquilaProductionOrderController extends Controller
             ]);
         }
 
+        // Flags de tablas/columnas cacheados 24h (elimina 7 queries a information_schema en cada autocompletado)
+        $lookupSchema = Cache::remember('aurotrace_item_lookup_schema_v2', 86400, function () {
+            $hasItems = Schema::hasTable('items');
+            $hasProducts = Schema::hasTable('products');
+            return [
+                'has_maquila_catalog' => Schema::hasTable('maquila_catalog_items'),
+                'has_pres'            => Schema::hasTable('product_presentations'),
+                'has_items'           => $hasItems,
+                'items_has_ref'       => $hasItems && Schema::hasColumn('items', 'reference'),
+                'items_has_ext'       => $hasItems && Schema::hasColumn('items', 'ext_1_detail'),
+                'items_has_uom'       => $hasItems && Schema::hasColumn('items', 'inventory_uom'),
+                'has_products_code'   => $hasProducts && Schema::hasColumn('products', 'code'),
+            ];
+        });
+
         // 2. PRIORIDAD 2: Catálogo Especializado de Maquilas en Base de Datos
-        if (Schema::hasTable('maquila_catalog_items')) {
+        if ($lookupSchema['has_maquila_catalog']) {
             $catItem = DB::table('maquila_catalog_items')
-                ->whereRaw('UPPER(TRIM(codigo_item)) = ?', [$code])
-                ->first();
+                ->where('codigo_item', $code)
+                ->first()
+                ?? DB::table('maquila_catalog_items')
+                    ->whereRaw('UPPER(TRIM(codigo_item)) = ?', [$code])
+                    ->first();
 
             if ($catItem) {
                 $nombre = trim($catItem->producto_nombre);
@@ -1366,21 +1389,28 @@ class MaquilaProductionOrderController extends Controller
         }
 
         // 3. PRIORIDAD 3: Base de Datos Macro de Productos (product_presentations + products)
-        if (Schema::hasTable('product_presentations')) {
+        if ($lookupSchema['has_pres']) {
+            $presCols = [
+                'product_presentations.presentation_code',
+                'product_presentations.name as presentation_name',
+                'products.id as product_id',
+                'products.name as product_name',
+                'products.pharmaceutical_form',
+                'products.base_unit',
+                'products.vigencia_meses',
+                'products.ica_license',
+            ];
+
             $pres = DB::table('product_presentations')
                 ->join('products', 'products.id', '=', 'product_presentations.product_id')
-                ->whereRaw('UPPER(product_presentations.presentation_code) = ?', [$code])
-                ->select(
-                    'product_presentations.presentation_code',
-                    'product_presentations.name as presentation_name',
-                    'products.id as product_id',
-                    'products.name as product_name',
-                    'products.pharmaceutical_form',
-                    'products.base_unit',
-                    'products.vigencia_meses',
-                    'products.ica_license'
-                )
-                ->first();
+                ->where('product_presentations.presentation_code', $code)
+                ->select($presCols)
+                ->first()
+                ?? DB::table('product_presentations')
+                    ->join('products', 'products.id', '=', 'product_presentations.product_id')
+                    ->whereRaw('UPPER(product_presentations.presentation_code) = ?', [$code])
+                    ->select($presCols)
+                    ->first();
 
             if ($pres) {
                 $nombre = trim($pres->product_name);
@@ -1404,25 +1434,23 @@ class MaquilaProductionOrderController extends Controller
             }
         }
 
-        // 4. PRIORIDAD 4: Buscar en tabla items general (DMS / ERP) por item_code o referencia
-        if (Schema::hasTable('items')) {
-            $hasRef = Schema::hasColumn('items', 'reference');
-            $hasExt = Schema::hasColumn('items', 'ext_1_detail');
-            $hasUom = Schema::hasColumn('items', 'inventory_uom');
+        // 4. PRIORIDAD 4: Buscar en tabla items general (DMS / ERP) aprovechando índice UNIQUE de `item_code`
+        if ($lookupSchema['has_items']) {
+            $hasRef = $lookupSchema['items_has_ref'];
+            $hasExt = $lookupSchema['items_has_ext'];
+            $hasUom = $lookupSchema['items_has_uom'];
 
-            $q1 = DB::table('items')->whereRaw('UPPER(TRIM(CAST(item_code AS TEXT))) = ?', [$code]);
-            if ($hasRef) {
-                $q1->orWhereRaw('UPPER(TRIM(CAST(reference AS TEXT))) = ?', [$code]);
-            }
-            $item = $q1->first();
+            $codePadded = str_pad($code, 7, '0', STR_PAD_LEFT);
+            $item = DB::table('items')
+                ->whereIn('item_code', array_values(array_unique([$code, $codePadded])))
+                ->first();
 
             if (!$item) {
-                $codePadded = str_pad($code, 7, '0', STR_PAD_LEFT);
-                $q2 = DB::table('items')->whereRaw('UPPER(TRIM(CAST(item_code AS TEXT))) = ?', [$codePadded]);
+                $q1 = DB::table('items')->whereRaw('UPPER(TRIM(CAST(item_code AS TEXT))) IN (?, ?)', [$code, $codePadded]);
                 if ($hasRef) {
-                    $q2->orWhereRaw('UPPER(TRIM(CAST(reference AS TEXT))) = ?', [$codePadded]);
+                    $q1->orWhereRaw('UPPER(TRIM(CAST(reference AS TEXT))) IN (?, ?)', [$code, $codePadded]);
                 }
-                $item = $q2->first();
+                $item = $q1->first();
             }
 
             if ($item) {
@@ -1473,9 +1501,10 @@ class MaquilaProductionOrderController extends Controller
             }
         }
 
-        // 5. PRIORIDAD 5: Buscar en tabla products por code exacto
-        if (Schema::hasTable('products')) {
-            $product = DB::table('products')->whereRaw('UPPER(TRIM(code)) = ?', [$code])->first();
+        // 5. PRIORIDAD 5: Buscar en tabla products por code exacto (solo si la columna existe)
+        if (!empty($lookupSchema['has_products_code'])) {
+            $product = DB::table('products')->where('code', $code)->first()
+                ?? DB::table('products')->whereRaw('UPPER(TRIM(code)) = ?', [$code])->first();
             if ($product) {
                 return response()->json([
                     'found' => true,

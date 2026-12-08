@@ -3,8 +3,6 @@
 namespace App\Http\Controllers;
 
 use App\Models\ProductionOrder;
-use App\Models\Product;
-use App\Models\ProductPresentation;
 use Barryvdh\DomPDF\Facade\Pdf;
 
 /**
@@ -21,14 +19,15 @@ use Barryvdh\DomPDF\Facade\Pdf;
 class BatchRecordController extends Controller
 {
     /**
-     * Muestra el listado de expedientes de lotes iniciados en planta.
+     * Muestra el listado paginado de expedientes de lotes iniciados en planta.
      */
     public function index()
     {
-        $ops = ProductionOrder::with('product')
+        $ops = ProductionOrder::select(['id', 'op_number', 'lote', 'product_id', 'status', 'updated_at', 'created_at'])
+            ->with('product:id,name')
             ->where('status', '!=', 'PENDIENTE')
             ->orderBy('created_at', 'desc')
-            ->get();
+            ->paginate(50);
 
         return view('batch-records.index', compact('ops'));
     }
@@ -38,21 +37,27 @@ class BatchRecordController extends Controller
      */
     public function downloadMasterPdf($lote)
     {
-        $op = ProductionOrder::where('lote', $lote)->firstOrFail();
+        $op = ProductionOrder::where('lote', $lote)
+            ->with([
+                'product' => function ($q) {
+                    $q->select([
+                        'id', 'name', 'ica_license', 'pharmaceutical_form',
+                        'presentation', 'vigencia_meses', 'base_batch_size', 'base_unit',
+                        'formula_maestra', 'status', 'active_ingredient_concentration',
+                    ]);
+                },
+                'product.ingredients',
+                'product.presentations',
+                'opMaterialReconciliations' => function ($q) {
+                    $q->orderByRaw("CASE UPPER(type) WHEN 'MATERIA PRIMA' THEN 1 WHEN 'ENVASE' THEN 2 WHEN 'EMPAQUE' THEN 3 ELSE 4 END, id ASC");
+                },
+                'opPresentations.presentation',
+            ])
+            ->firstOrFail();
 
-        // Refresco de relaciones para asegurar que los últimos ajustes y firmas aparezcan en el PDF
-        $op->refresh();
-        $op->load([
-            'product.ingredients',
-            'opMaterialReconciliations' => function ($q) {
-                $q->orderByRaw("CASE UPPER(type) WHEN 'MATERIA PRIMA' THEN 1 WHEN 'ENVASE' THEN 2 WHEN 'EMPAQUE' THEN 3 ELSE 4 END, id ASC");
-            },
-            'opPresentations.presentation',
-        ]);
-
-        // 1. Datos de referencia para el formato A3PPR0007
-        $productos = Product::with(['presentations', 'ingredients'])->where('status', 'ACTIVO')->get();
-        $presentaciones = ProductPresentation::all();
+        // 1. Solo el producto y presentaciones del lote actual (evita cargar todo el catálogo y Base64 en el PDF)
+        $productos = $op->product ? collect([$op->product]) : collect();
+        $presentaciones = $op->product ? $op->product->presentations : collect();
 
         // 2. Principios Activos (APIs) para el formato A4PPR0007
         $productApis = $op->product?->ingredients

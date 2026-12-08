@@ -74,6 +74,12 @@
                 </tbody>
             </table>
         </div>
+
+        @if(method_exists($ops, 'hasPages') && $ops->hasPages())
+            <div class="mt-6">
+                {{ $ops->links() }}
+            </div>
+        @endif
     </div>
 </div>
 @endsection

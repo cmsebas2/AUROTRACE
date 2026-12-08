@@ -11,6 +11,7 @@ use App\Models\ProductionOrder;
 use App\Models\Dispensing;
 use App\Models\DispensingDetail;
 use App\Data\MasterItemsCatalog;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -162,36 +163,91 @@ class ProductController extends Controller
 
     /**
      * Auto-healing de esquema para asegurar las nuevas columnas de ficha inicial de producto en Supabase / Vercel.
+     * Cacheado en memoria y Cache store (24h) para evitar 10 sentencias ALTER TABLE bloqueantes en cada petición HTTP.
      */
     protected function ensureSchema()
     {
-        try {
-            // 1. Sentencias DDL nativas PostgreSQL (Supabase) compatibles con Transaction Pooler (puerto 6543)
-            $pgStatements = [
-                "ALTER TABLE products ADD COLUMN IF NOT EXISTS active_ingredient TEXT NULL",
-                "ALTER TABLE products ADD COLUMN IF NOT EXISTS maquilador TEXT NULL",
-                "ALTER TABLE products ADD COLUMN IF NOT EXISTS vida_util_unidad VARCHAR(30) DEFAULT 'MESES'",
-                "ALTER TABLE products ADD COLUMN IF NOT EXISTS active_ingredients_json TEXT NULL",
-                "ALTER TABLE products ADD COLUMN IF NOT EXISTS maquiladores_json TEXT NULL",
-                "ALTER TABLE products ADD COLUMN IF NOT EXISTS presentations_json TEXT NULL",
-                "ALTER TABLE products ALTER COLUMN image TYPE TEXT",
-                "ALTER TABLE product_presentations ADD COLUMN IF NOT EXISTS quantity_value NUMERIC(12,2) NULL",
-                "ALTER TABLE product_presentations ADD COLUMN IF NOT EXISTS unit_measure VARCHAR(20) NULL",
-                "ALTER TABLE product_presentations ADD COLUMN IF NOT EXISTS container_type VARCHAR(255) NULL",
-            ];
-
-            foreach ($pgStatements as $sql) {
-                try {
-                    DB::statement($sql);
-                } catch (\Throwable $inner) {
-                    // Fallback silencioso si el motor local es SQLite/MySQL
-                }
-            }
-        } catch (\Throwable $e) {
-            // Continuar de forma segura
+        static $ensured = false;
+        if ($ensured) {
+            return true;
         }
 
-        return true;
+        $ensured = true;
+
+        return Cache::remember('aurotrace_products_schema_ensured_v1', 86400, function () {
+            try {
+                if (DB::connection()->getDriverName() === 'pgsql') {
+                    // Sentencias DDL nativas PostgreSQL (Supabase) compatibles con Transaction Pooler (puerto 6543)
+                    $pgStatements = [
+                        "ALTER TABLE products ADD COLUMN IF NOT EXISTS active_ingredient TEXT NULL",
+                        "ALTER TABLE products ADD COLUMN IF NOT EXISTS maquilador TEXT NULL",
+                        "ALTER TABLE products ADD COLUMN IF NOT EXISTS vida_util_unidad VARCHAR(30) DEFAULT 'MESES'",
+                        "ALTER TABLE products ADD COLUMN IF NOT EXISTS active_ingredients_json TEXT NULL",
+                        "ALTER TABLE products ADD COLUMN IF NOT EXISTS maquiladores_json TEXT NULL",
+                        "ALTER TABLE products ADD COLUMN IF NOT EXISTS presentations_json TEXT NULL",
+                        "ALTER TABLE products ALTER COLUMN image TYPE TEXT",
+                        "ALTER TABLE product_presentations ADD COLUMN IF NOT EXISTS quantity_value NUMERIC(12,2) NULL",
+                        "ALTER TABLE product_presentations ADD COLUMN IF NOT EXISTS unit_measure VARCHAR(20) NULL",
+                        "ALTER TABLE product_presentations ADD COLUMN IF NOT EXISTS container_type VARCHAR(255) NULL",
+                    ];
+
+                    foreach ($pgStatements as $sql) {
+                        try {
+                            DB::statement($sql);
+                        } catch (\Throwable $inner) {
+                            // Fallback silencioso si alguna columna o motor difiere
+                        }
+                    }
+                } else {
+                    if (Schema::hasTable('products')) {
+                        Schema::table('products', function ($table) {
+                            if (!Schema::hasColumn('products', 'active_ingredient')) {
+                                $table->text('active_ingredient')->nullable();
+                            }
+                            if (!Schema::hasColumn('products', 'maquilador')) {
+                                $table->text('maquilador')->nullable();
+                            }
+                        });
+                    }
+                }
+            } catch (\Throwable $e) {
+                // Continuar de forma segura
+            }
+
+            return true;
+        });
+    }
+
+    /**
+     * Obtiene el catálogo maestro de ítems cacheado (1 hora) para evitar consultar
+     * ~2.000 filas en Supabase en cada visita a `show`, `create` o `edit`.
+     */
+    protected function getCachedCatalogItems(bool $asObjects = false)
+    {
+        try {
+            $rows = Cache::remember('aurotrace_catalog_items_v1', 3600, function () {
+                return Item::select('id', 'item_code', 'description', 'inventory_uom')
+                    ->get()
+                    ->map(function ($item) {
+                        return [
+                            'id'     => $item->id,
+                            'codigo' => trim((string) $item->item_code),
+                            'nombre' => trim((string) $item->description),
+                            'unidad' => (string) ($item->inventory_uom ?? 'UND'),
+                        ];
+                    })
+                    ->values()
+                    ->all();
+            });
+
+            if ($asObjects) {
+                return collect($rows)->map(fn (array $row) => (object) $row);
+            }
+
+            return $rows;
+        } catch (\Throwable $e) {
+            return $asObjects ? collect() : [];
+        }
     }
 
     /**
@@ -201,20 +257,33 @@ class ProductController extends Controller
     {
         $this->ensureSchema();
 
-        $products = Product::orderBy('name')->get()->map(function ($product) {
-            return [
-                'id'                  => $product->id,
-                'name'                => $product->name,
-                'full_name'           => collect([$product->name, $product->presentation])->filter()->implode(' - '),
-                'image'               => $product->image ?? strtolower(str_replace(' ', '-', $product->name)) . '.png',
-                'ica_license'         => $product->ica_license,
-                'pharmaceutical_form' => $product->pharmaceutical_form,
-                'presentation'        => $product->presentation,
-                'active_ingredient'   => $product->active_ingredient,
-                'maquilador'          => $product->maquilador,
-                'vigencia_meses'      => $product->vigencia_meses,
-            ];
-        });
+        $products = Product::select([
+                'id',
+                'name',
+                'presentation',
+                'image',
+                'ica_license',
+                'pharmaceutical_form',
+                'active_ingredient',
+                'maquilador',
+                'vigencia_meses',
+            ])
+            ->orderBy('name')
+            ->get()
+            ->map(function ($product) {
+                return [
+                    'id'                  => $product->id,
+                    'name'                => $product->name,
+                    'full_name'           => collect([$product->name, $product->presentation])->filter()->implode(' - '),
+                    'image'               => $product->image ?? strtolower(str_replace(' ', '-', $product->name)) . '.png',
+                    'ica_license'         => $product->ica_license,
+                    'pharmaceutical_form' => $product->pharmaceutical_form,
+                    'presentation'        => $product->presentation,
+                    'active_ingredient'   => $product->active_ingredient,
+                    'maquilador'          => $product->maquilador,
+                    'vigencia_meses'      => $product->vigencia_meses,
+                ];
+            });
 
         return view('productos.index', compact('products'));
     }
@@ -226,7 +295,12 @@ class ProductController extends Controller
     {
         $this->ensureSchema();
 
-        $productDb = Product::with(['ingredients.presentation', 'presentations'])->findOrFail($id);
+        $productDb = Product::with([
+            'ingredients.presentation',
+            'presentations',
+            'steps.ingredients.formulaIngredient',
+            'activePlan',
+        ])->findOrFail($id);
 
         $rawMaterials = [];
         $packaging = [];
@@ -250,6 +324,11 @@ class ProductController extends Controller
             }
         }
 
+        $currentYear = date('Y');
+        $manufacturedLotsCount = $productDb->productionOrders()
+            ->whereBetween('created_at', ["{$currentYear}-01-01 00:00:00", "{$currentYear}-12-31 23:59:59"])
+            ->count();
+
         $product = [
             'id'                              => $productDb->id,
             'name'                            => $productDb->name,
@@ -266,31 +345,19 @@ class ProductController extends Controller
             'active_ingredients_list'         => $productDb->active_ingredients_list,
             'maquiladores'                    => $productDb->maquiladores_list,
             'maquiladores_list'               => $productDb->maquiladores_list,
-            'manufactured_lots'               => $productDb->productionOrders()->whereYear('created_at', date('Y'))->count(),
+            'manufactured_lots'               => $manufacturedLotsCount,
             'base_batch_size'                 => number_format($productDb->base_batch_size, 2),
             'base_unit'                       => $productDb->base_unit,
             'raw_materials'                   => $rawMaterials,
             'packaging'                       => $packaging,
             'files'                           => [],
-            'steps'                           => $productDb->steps()->with('ingredients.formulaIngredient')->get(),
+            'steps'                           => $productDb->steps,
             'product_code'                    => collect($productDb->presentations->pluck('presentation_code'))->implode(', '),
             'active_plan'                     => $productDb->activePlan,
             'active_ingredient_concentration' => $productDb->active_ingredient_concentration,
         ];
 
-        $all_items = [];
-        try {
-            $all_items = Item::select('id', 'item_code', 'description', 'inventory_uom')
-                ->get()
-                ->map(function ($item) {
-                    return [
-                        'id'     => $item->id,
-                        'codigo' => trim((string) $item->item_code),
-                        'nombre' => trim((string) $item->description),
-                        'unidad' => (string) ($item->inventory_uom ?? 'UND'),
-                    ];
-                })->values()->all();
-        } catch (\Throwable $e) {}
+        $all_items = $this->getCachedCatalogItems(false);
 
         return view('productos.show', [
             'product'   => $product,
@@ -453,23 +520,16 @@ class ProductController extends Controller
     {
         $this->ensureSchema();
 
-        $all_items = Item::select('id', 'item_code', 'description', 'inventory_uom')
-            ->get()
-            ->map(function ($item) {
-                return (object) [
-                    'id'     => $item->id,
-                    'codigo' => trim((string) $item->item_code),
-                    'nombre' => trim((string) $item->description),
-                    'unidad' => (string) ($item->inventory_uom ?? 'UND'),
-                ];
-            });
+        $all_items = $this->getCachedCatalogItems(true);
 
-        $maquiladores = [];
-        try {
-            if (Schema::hasTable('maquiladores')) {
-                $maquiladores = \App\Models\Maquilador::orderBy('nombre')->pluck('nombre')->all();
-            }
-        } catch (\Throwable $e) {}
+        $maquiladores = Cache::remember('aurotrace_product_maquiladores_names_v1', 300, function () {
+            try {
+                if (Schema::hasTable('maquiladores')) {
+                    return \App\Models\Maquilador::orderBy('nombre')->pluck('nombre')->all();
+                }
+            } catch (\Throwable $e) {}
+            return [];
+        });
 
         if (empty($maquiladores)) {
             $maquiladores = [
@@ -510,16 +570,7 @@ class ProductController extends Controller
             }
         }
 
-        $all_items = Item::select('id', 'item_code', 'description', 'inventory_uom')
-            ->get()
-            ->map(function ($item) {
-                return (object) [
-                    'id'     => $item->id,
-                    'codigo' => trim((string) $item->item_code),
-                    'nombre' => trim((string) $item->description),
-                    'unidad' => (string) ($item->inventory_uom ?? 'UND'),
-                ];
-            });
+        $all_items = $this->getCachedCatalogItems(true);
 
         return view('productos.editar', compact('producto', 'all_items'));
     }
@@ -543,14 +594,23 @@ class ProductController extends Controller
             ]);
         }
 
+        // Búsqueda exacta aprovechando el índice UNIQUE de `item_code` antes de caer a scan parcial
         $item = DB::table('items')
-            ->whereRaw('UPPER(CAST(item_code AS TEXT)) = ?', [$code])
+            ->where('item_code', $code)
             ->select('id', 'item_code', 'description', 'ext_1_detail', 'inventory_uom')
             ->first();
 
         if (!$item) {
             $item = DB::table('items')
-                ->whereRaw('UPPER(CAST(item_code AS TEXT)) LIKE ?', ["%{$code}%"])
+                ->whereRaw('UPPER(CAST(item_code AS TEXT)) = ?', [$code])
+                ->select('id', 'item_code', 'description', 'ext_1_detail', 'inventory_uom')
+                ->first();
+        }
+
+        if (!$item) {
+            $likeOp = DB::connection()->getDriverName() === 'pgsql' ? 'ILIKE' : 'LIKE';
+            $item = DB::table('items')
+                ->where('item_code', $likeOp, "%{$code}%")
                 ->select('id', 'item_code', 'description', 'ext_1_detail', 'inventory_uom')
                 ->first();
         }
@@ -790,9 +850,14 @@ class ProductController extends Controller
 
                     $materials = $presData['materials'] ?? $presData['packaging'] ?? null;
                     if ($materials && is_array($materials)) {
+                        $materialItemIds = array_values(array_unique(array_filter(array_column($materials, 'item_id'))));
+                        $itemsMap = !empty($materialItemIds)
+                            ? Item::whereIn('id', $materialItemIds)->get()->keyBy('id')
+                            : collect();
+
                         foreach ($materials as $pkg) {
                             if (!empty($pkg['item_id'])) {
-                                $item = Item::find($pkg['item_id']);
+                                $item = $itemsMap->get($pkg['item_id']);
                                 if ($item) {
                                     $product->ingredients()->create([
                                         'presentation_id'        => $presentation->id,
@@ -1147,6 +1212,11 @@ class ProductController extends Controller
                         $keepMaterials = [];
 
                         if ($materialsExistInRequest && is_array($materials)) {
+                            $materialItemIds = array_values(array_unique(array_filter(array_column($materials, 'item_id'))));
+                            $itemsMap = !empty($materialItemIds)
+                                ? Item::whereIn('id', $materialItemIds)->get()->keyBy('id')
+                                : collect();
+
                             foreach ($materials as $pkg) {
                                 $itemId = $pkg['item_id'] ?? null;
                                 $ingredientId = $pkg['id'] ?? null;
@@ -1156,7 +1226,7 @@ class ProductController extends Controller
                                 }
 
                                 if ($itemId) {
-                                    $item = Item::find($itemId);
+                                    $item = $itemsMap->get($itemId);
                                     if ($item) {
                                         $valorPorcentaje = $pkg['percentage'] ?? $pkg['cantidad'] ?? 0;
 
