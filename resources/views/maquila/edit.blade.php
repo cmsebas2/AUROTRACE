@@ -189,7 +189,7 @@
                 </div>
                 <div>
                     <h2 class="font-display text-lg font-black text-slate-900 tracking-tight">3. Maquilador & Cronograma Técnico</h2>
-                    <p class="text-xs text-slate-500">Asignación del laboratorio maquilador y fechas clave de fabricación / vencimiento</p>
+                    <p class="text-xs text-slate-500">Asignación del laboratorio maquilador y fechas clave de fabricación, vencimiento y cierres por Producción y Calidad</p>
                 </div>
             </div>
 
@@ -244,6 +244,24 @@
                     </label>
                     <input type="date" name="fecha_llegada_br" value="{{ old('fecha_llegada_br', $order->fecha_llegada_br ? \Carbon\Carbon::parse($order->fecha_llegada_br)->format('Y-m-d') : '') }}"
                            class="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:border-cyan-500 text-xs font-medium text-slate-800">
+                </div>
+
+                <!-- Fecha Cierre por Producción (DT) -->
+                <div>
+                    <label class="block text-xs font-black text-indigo-800 uppercase tracking-wider mb-1.5">
+                        Fecha Cierre por Producción
+                    </label>
+                    <input type="date" name="fecha_revision_dt" value="{{ old('fecha_revision_dt', $order->fecha_revision_dt ? \Carbon\Carbon::parse($order->fecha_revision_dt)->format('Y-m-d') : '') }}"
+                           class="w-full px-4 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50/30 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 text-xs font-bold text-slate-800">
+                </div>
+
+                <!-- Fecha Cierre por Calidad (QA) -->
+                <div>
+                    <label class="block text-xs font-black text-emerald-800 uppercase tracking-wider mb-1.5">
+                        Fecha Cierre por Calidad
+                    </label>
+                    <input type="date" name="fecha_liberacion_br" value="{{ old('fecha_liberacion_br', $order->fecha_liberacion_br ? \Carbon\Carbon::parse($order->fecha_liberacion_br)->format('Y-m-d') : '') }}"
+                           class="w-full px-4 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50/30 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 text-xs font-bold text-slate-800">
                 </div>
             </div>
         </div>

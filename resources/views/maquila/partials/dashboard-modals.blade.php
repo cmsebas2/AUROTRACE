@@ -65,7 +65,7 @@
                 
                 <div>
                     <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-1.5">
-                        Decisión del Director Técnico <span class="text-red-500">*</span>
+                        Decisión del Director Técnico / Producción <span class="text-red-500">*</span>
                     </label>
                     <div class="grid grid-cols-2 gap-3">
                         <label class="p-3 rounded-xl border border-slate-300 flex items-center space-x-2 cursor-pointer hover:border-emerald-500">
@@ -77,6 +77,14 @@
                             <span class="text-xs font-black text-red-800">DEJAR ABIERTO (OBS.)</span>
                         </label>
                     </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-1.5">
+                        Fecha de Cierre por Producción <span class="text-red-500">*</span>
+                    </label>
+                    <input type="date" name="fecha_revision_dt" x-model="fechaCierreProduccion" required
+                           class="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 text-xs font-bold text-slate-800">
                 </div>
 
                 <div>
@@ -188,6 +196,15 @@
                     </div>
                 </div>
 
+                <!-- Fecha de Cierre por Calidad -->
+                <div>
+                    <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-1.5">
+                        Fecha de Cierre por Calidad <span class="text-red-500">*</span>
+                    </label>
+                    <input type="date" name="fecha_liberacion_br" x-model="fechaCierreCalidad" required
+                           class="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10 text-xs font-bold text-slate-800">
+                </div>
+
                 <div>
                     <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-1.5">
                         Observaciones de Calidad
@@ -283,20 +300,34 @@
                     </div>
                 </div>
 
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                         <label class="block text-[10px] font-black text-slate-700 uppercase tracking-wider mb-1">
-                            Fecha Fabricación
+                            Fecha Fabricación (AAAA-MM)
                         </label>
-                        <input type="date" x-model="formEditar.fecha_fabricacion"
+                        <input type="text" x-model="formEditar.fecha_fabricacion" placeholder="YYYY-MM"
                                class="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 text-xs font-medium">
                     </div>
                     <div>
                         <label class="block text-[10px] font-black text-slate-700 uppercase tracking-wider mb-1">
-                            Fecha Vencimiento
+                            Fecha Vencimiento (AAAA-MM)
                         </label>
-                        <input type="date" x-model="formEditar.fecha_vencimiento"
+                        <input type="text" x-model="formEditar.fecha_vencimiento" placeholder="YYYY-MM"
                                class="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 text-xs font-medium">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-black text-indigo-800 uppercase tracking-wider mb-1">
+                            Fecha Cierre Producción
+                        </label>
+                        <input type="date" x-model="formEditar.fecha_revision_dt"
+                               class="w-full px-2.5 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/30 text-xs font-bold">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-black text-emerald-800 uppercase tracking-wider mb-1">
+                            Fecha Cierre Calidad
+                        </label>
+                        <input type="date" x-model="formEditar.fecha_liberacion_br"
+                               class="w-full px-2.5 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50/30 text-xs font-bold">
                     </div>
                 </div>
 

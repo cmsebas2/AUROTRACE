@@ -497,9 +497,9 @@
 
                     <div>
                         <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                            Fecha Liberación
+                            Fecha Cierre por Calidad *
                         </label>
-                        <input type="date" name="fecha_liberacion_br" value="{{ date('Y-m-d') }}" 
+                        <input type="date" name="fecha_liberacion_br" required value="{{ date('Y-m-d') }}" 
                                class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-800 bg-white">
                     </div>
                 </div>

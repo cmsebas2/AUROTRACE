@@ -308,8 +308,8 @@ class MaquilaProductionOrder extends Model
                 } elseif ($newStage === 'BR REVISION DT' && !empty($order->fecha_llegada_br)) {
                     $stageDate = Carbon::parse($order->fecha_llegada_br)->startOfDay();
                 } elseif ($newStage === 'BR REVISION CALIDAD' && !empty($order->fecha_revision_dt)) {
-                    $stageDate = Carbon::parse($order->fecha_revision_dt);
-                } elseif ($newStage === 'BR CERRADO' && !empty($order->fecha_liberacion_br)) {
+                    $stageDate = Carbon::parse($order->fecha_revision_dt)->startOfDay();
+                } elseif (in_array($newStage, ['BR CERRADO', 'BR ABIERTO'], true) && !empty($order->fecha_liberacion_br)) {
                     $stageDate = Carbon::parse($order->fecha_liberacion_br)->startOfDay();
                 }
 

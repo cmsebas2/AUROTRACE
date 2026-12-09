@@ -899,6 +899,7 @@ class MaquilaProductionOrderController extends Controller
         $this->checkQaNotAllowed();
         $validated = $request->validate([
             'estado_br_dt' => 'required|in:ABIERTO,CERRADO',
+            'fecha_revision_dt' => 'nullable|date',
             'comentario_dt' => 'required|string|min:3'
         ]);
 
@@ -906,21 +907,32 @@ class MaquilaProductionOrderController extends Controller
 
         DB::beginTransaction();
         try {
+            $fechaCierreDt = !empty($validated['fecha_revision_dt'])
+                ? Carbon::parse($validated['fecha_revision_dt'])->startOfDay()
+                : now();
+
             $order->update([
                 'estado_br_dt' => $validated['estado_br_dt'],
                 'comentario_dt' => $validated['comentario_dt'],
-                'fecha_revision_dt' => now(),
+                'fecha_revision_dt' => $fechaCierreDt,
                 'usuario_dt_id' => Auth::id(),
                 'estado' => 'BR REVISION CALIDAD'
             ]);
+
+            Cache::forget('maquila_dashboard_kpis_v1');
 
             AuditLog::create([
                 'user_id' => Auth::id(),
                 'action' => 'REVISION_DT_BATCH_RECORD',
                 'model_type' => 'App\Models\MaquilaProductionOrder',
                 'model_id' => $order->id,
-                'reason' => "Revisión DT y Producción para OP {$order->op}: Decisión = {$validated['estado_br_dt']}. Comentario: {$validated['comentario_dt']}. Avanza a BR REVISION CALIDAD.",
-                'new_values' => json_encode(['estado_br_dt' => $validated['estado_br_dt'], 'comentario_dt' => $validated['comentario_dt'], 'estado' => 'BR REVISION CALIDAD']),
+                'reason' => "Revisión DT y Producción para OP {$order->op}: Decisión = {$validated['estado_br_dt']}, Fecha cierre = {$fechaCierreDt->format('Y-m-d')}. Comentario: {$validated['comentario_dt']}. Avanza a BR REVISION CALIDAD.",
+                'new_values' => json_encode([
+                    'estado_br_dt' => $validated['estado_br_dt'],
+                    'fecha_revision_dt' => $fechaCierreDt->format('Y-m-d'),
+                    'comentario_dt' => $validated['comentario_dt'],
+                    'estado' => 'BR REVISION CALIDAD'
+                ]),
                 'ip_address' => $request->ip()
             ]);
 
@@ -963,29 +975,36 @@ class MaquilaProductionOrderController extends Controller
 
             $isLiberar = !empty($validated['liberar_br']) || $request->input('liberar_br') == '1' || $request->input('liberar_br') === 'on' || $request->input('liberar_br') === true;
 
+            $fechaCierreCalidad = !empty($validated['fecha_liberacion_br'])
+                ? Carbon::parse($validated['fecha_liberacion_br'])->toDateString()
+                : (($isLiberar || $validated['estado_br_calidad'] === 'CERRADO') ? Carbon::today()->toDateString() : null);
+
             $order->update([
                 'certificado_fisicoquimico' => $validated['certificado_fisicoquimico'],
                 'certificado_microbiologico' => $validated['certificado_microbiologico'],
                 'certificado_endotoxinas' => $validated['certificado_endotoxinas'],
                 'liberar_br' => $isLiberar ? DB::raw('true') : DB::raw('false'),
-                'fecha_liberacion_br' => $isLiberar ? ($validated['fecha_liberacion_br'] ?? Carbon::today()) : null,
+                'fecha_liberacion_br' => $fechaCierreCalidad,
                 'estado_br_calidad' => $validated['estado_br_calidad'],
                 'observaciones_calidad' => $validated['observaciones_calidad'] ?? null,
                 'usuario_calidad_id' => Auth::id(),
                 'estado' => $estadoFinal
             ]);
 
+            Cache::forget('maquila_dashboard_kpis_v1');
+
             AuditLog::create([
                 'user_id' => Auth::id(),
                 'action' => 'REVISION_QA_LIBERACION_BATCH_RECORD',
                 'model_type' => 'App\Models\MaquilaProductionOrder',
                 'model_id' => $order->id,
-                'reason' => "Revisión Aseguramiento de Calidad (QA) para OP {$order->op}: Decisión = {$validated['estado_br_calidad']}. Liberado: " . ($isLiberar ? 'SÍ' : 'NO') . ". Resolución Final: {$estadoFinal}.",
+                'reason' => "Revisión Aseguramiento de Calidad (QA) para OP {$order->op}: Decisión = {$validated['estado_br_calidad']}, Fecha cierre = " . ($fechaCierreCalidad ?? 'N/A') . ". Liberado: " . ($isLiberar ? 'SÍ' : 'NO') . ". Resolución Final: {$estadoFinal}.",
                 'new_values' => json_encode([
                     'cert_fq' => $order->certificado_fisicoquimico,
                     'cert_micro' => $order->certificado_microbiologico,
                     'cert_endo' => $order->certificado_endotoxinas,
                     'estado_qa' => $order->estado_br_calidad,
+                    'fecha_liberacion_br' => $fechaCierreCalidad,
                     'estado_final' => $estadoFinal
                 ]),
                 'ip_address' => $request->ip()
@@ -1093,6 +1112,8 @@ class MaquilaProductionOrderController extends Controller
             'fecha_vencimiento' => 'nullable|string',
             'fecha_envio_maquila' => 'nullable|date',
             'fecha_llegada_br' => 'nullable|date',
+            'fecha_revision_dt' => 'nullable|date',
+            'fecha_liberacion_br' => 'nullable|date',
             'total_producto_terminado_fabricado' => 'nullable|numeric|min:0',
             'rendimiento_real' => 'nullable|numeric|min:0',
             'estado' => 'nullable|string|max:100',
@@ -1125,6 +1146,22 @@ class MaquilaProductionOrderController extends Controller
             }
 
             // 4. Actualizar orden principal
+            $fechaEnvioUpdate = $request->exists('fecha_envio_maquila')
+                ? (!empty($validated['fecha_envio_maquila']) ? $validated['fecha_envio_maquila'] : null)
+                : $order->fecha_envio_maquila;
+
+            $fechaLlegadaUpdate = $request->exists('fecha_llegada_br')
+                ? (!empty($validated['fecha_llegada_br']) ? $validated['fecha_llegada_br'] : null)
+                : $order->fecha_llegada_br;
+
+            $fechaRevisionDtUpdate = $request->exists('fecha_revision_dt')
+                ? (!empty($validated['fecha_revision_dt']) ? Carbon::parse($validated['fecha_revision_dt'])->startOfDay() : null)
+                : $order->fecha_revision_dt;
+
+            $fechaLiberacionBrUpdate = $request->exists('fecha_liberacion_br')
+                ? (!empty($validated['fecha_liberacion_br']) ? Carbon::parse($validated['fecha_liberacion_br'])->toDateString() : null)
+                : $order->fecha_liberacion_br;
+
             $order->update([
                 'op' => strtoupper(trim($validated['op'])),
                 'lote' => strtoupper(trim($validated['lote'])),
@@ -1138,14 +1175,32 @@ class MaquilaProductionOrderController extends Controller
                 'fecha_creacion' => $validated['fecha_creacion'] ?? $order->fecha_creacion,
                 'fecha_fabricacion' => $validated['fecha_fabricacion'] ?? $order->fecha_fabricacion,
                 'fecha_vencimiento' => $validated['fecha_vencimiento'] ?? $order->fecha_vencimiento,
-                'fecha_envio_maquila' => $validated['fecha_envio_maquila'] ?? $order->fecha_envio_maquila,
-                'fecha_llegada_br' => $validated['fecha_llegada_br'] ?? $order->fecha_llegada_br,
+                'fecha_envio_maquila' => $fechaEnvioUpdate,
+                'fecha_llegada_br' => $fechaLlegadaUpdate,
+                'fecha_revision_dt' => $fechaRevisionDtUpdate,
+                'fecha_liberacion_br' => $fechaLiberacionBrUpdate,
                 'total_producto_terminado_fabricado' => isset($validated['total_producto_terminado_fabricado']) ? (float)$validated['total_producto_terminado_fabricado'] : $order->total_producto_terminado_fabricado,
                 'rendimiento_real' => isset($validated['rendimiento_real']) ? (float)$validated['rendimiento_real'] : $order->rendimiento_real,
                 'posicion_archivo_fisico' => $validated['posicion_archivo_fisico'] ?? $order->posicion_archivo_fisico,
                 'estado' => $validated['estado'] ?? $order->estado,
                 'observaciones' => $validated['observaciones'] ?? $order->observaciones,
             ]);
+
+            // Sincronizar logs de etapas del Gantt si existen fechas editadas
+            if (Schema::hasTable('maquila_order_stage_logs')) {
+                if (!empty($order->fecha_revision_dt)) {
+                    DB::table('maquila_order_stage_logs')
+                        ->where('maquila_production_order_id', $order->id)
+                        ->where('estado', 'BR REVISION CALIDAD')
+                        ->update(['started_at' => Carbon::parse($order->fecha_revision_dt)->startOfDay(), 'updated_at' => now()]);
+                }
+                if (!empty($order->fecha_liberacion_br)) {
+                    DB::table('maquila_order_stage_logs')
+                        ->where('maquila_production_order_id', $order->id)
+                        ->whereIn('estado', ['BR CERRADO', 'BR ABIERTO'])
+                        ->update(['started_at' => Carbon::parse($order->fecha_liberacion_br)->startOfDay(), 'updated_at' => now()]);
+                }
+            }
 
             // Sincronizar ubicación física en Archivo 3D (batch_record_archive_locations)
             if (!empty($order->posicion_archivo_fisico) && Schema::hasTable('batch_record_archive_locations')) {

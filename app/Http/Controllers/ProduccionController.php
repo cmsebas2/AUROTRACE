@@ -327,8 +327,8 @@ class ProduccionController extends Controller
                 } elseif ($stageKey === 'BR REVISION DT' && !empty($order->fecha_llegada_br)) {
                     $start = Carbon::parse($order->fecha_llegada_br)->startOfDay();
                 } elseif ($stageKey === 'BR REVISION CALIDAD' && !empty($order->fecha_revision_dt)) {
-                    $start = Carbon::parse($order->fecha_revision_dt);
-                } elseif ($stageKey === 'BR CERRADO' && !empty($order->fecha_liberacion_br)) {
+                    $start = Carbon::parse($order->fecha_revision_dt)->startOfDay();
+                } elseif (in_array($stageKey, ['BR CERRADO', 'BR ABIERTO'], true) && !empty($order->fecha_liberacion_br)) {
                     $start = Carbon::parse($order->fecha_liberacion_br)->startOfDay();
                 }
 
@@ -348,7 +348,7 @@ class ProduccionController extends Controller
                 ['OP EN PRODUCCION', $order->fecha_envio_maquila],
                 ['BR REVISION DT', $order->fecha_llegada_br],
                 ['BR REVISION CALIDAD', $order->fecha_revision_dt],
-                ['BR CERRADO', $order->fecha_liberacion_br],
+                [$currentStage === 'BR ABIERTO' ? 'BR ABIERTO' : 'BR CERRADO', $order->fecha_liberacion_br],
                 ['BR DESTRUIDO', $order->fecha_destruccion_ejecutada],
             ];
 

@@ -620,6 +620,8 @@ function maquilaDashboardApp(lotesProceso = [], ordersHistoricos = [], preloaded
         guardandoLlegada: false,
         activeOpId: null,
         activeOpNumber: '',
+        fechaCierreProduccion: '{{ date('Y-m-d') }}',
+        fechaCierreCalidad: '{{ date('Y-m-d') }}',
 
         cumpleBusqueda(lote, op, odm, producto, forma, maquilador, ubica, items) {
             if (!this.search || this.search.trim() === '') return true;
@@ -652,6 +654,8 @@ function maquilaDashboardApp(lotesProceso = [], ordersHistoricos = [], preloaded
             fecha_fabricacion: '',
             fecha_vencimiento: '',
             fecha_llegada_br: '',
+            fecha_revision_dt: '',
+            fecha_liberacion_br: '',
             archivador_numero: '',
             posicion_archivo_fisico: ''
         },
@@ -854,12 +858,14 @@ function maquilaDashboardApp(lotesProceso = [], ordersHistoricos = [], preloaded
         abrirModalRevisionDt(id, opNumber) {
             this.activeOpId = id;
             this.activeOpNumber = opNumber;
+            this.fechaCierreProduccion = '{{ date('Y-m-d') }}';
             this.modalRevisionDt = true;
         },
 
         abrirModalRevisionQa(id, opNumber) {
             this.activeOpId = id;
             this.activeOpNumber = opNumber;
+            this.fechaCierreCalidad = '{{ date('Y-m-d') }}';
             this.modalRevisionQa = true;
         },
 
@@ -878,12 +884,14 @@ function maquilaDashboardApp(lotesProceso = [], ordersHistoricos = [], preloaded
                 observaciones: opObj.observaciones || '',
                 fecha_fabricacion: opObj.fecha_fabricacion || '',
                 fecha_vencimiento: opObj.fecha_vencimiento || '',
-                fecha_llegada_br: opObj.fecha_llegada_br || '',
+                fecha_llegada_br: opObj.fecha_llegada_br ? String(opObj.fecha_llegada_br).substring(0, 10) : '',
+                fecha_revision_dt: opObj.fecha_revision_dt ? String(opObj.fecha_revision_dt).substring(0, 10) : '',
+                fecha_liberacion_br: opObj.fecha_liberacion_br ? String(opObj.fecha_liberacion_br).substring(0, 10) : '',
                 archivador_numero: '',
                 posicion_archivo_fisico: opObj.posicion_archivo_fisico || ''
             };
 
-            fetch(`/maquilas/${opId}/editar`)
+            fetch(`/maquilas/${opId}/editar`, { headers: { 'Accept': 'application/json' } })
                 .then(r => r.json())
                 .then(data => {
                     if (data.success) {
@@ -897,6 +905,8 @@ function maquilaDashboardApp(lotesProceso = [], ordersHistoricos = [], preloaded
                             this.formEditar.observaciones = data.order.observaciones || this.formEditar.observaciones;
                             this.formEditar.fecha_fabricacion = data.order.fecha_fabricacion || this.formEditar.fecha_fabricacion;
                             this.formEditar.fecha_vencimiento = data.order.fecha_vencimiento || this.formEditar.fecha_vencimiento;
+                            this.formEditar.fecha_revision_dt = data.order.fecha_revision_dt ? String(data.order.fecha_revision_dt).substring(0, 10) : this.formEditar.fecha_revision_dt;
+                            this.formEditar.fecha_liberacion_br = data.order.fecha_liberacion_br ? String(data.order.fecha_liberacion_br).substring(0, 10) : this.formEditar.fecha_liberacion_br;
                             this.formEditar.posicion_archivo_fisico = data.order.posicion_archivo_fisico || this.formEditar.posicion_archivo_fisico;
                         }
                         if (data.archive_location) {

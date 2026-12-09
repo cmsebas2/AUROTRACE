@@ -250,10 +250,11 @@
                  class="p-4 rounded-2xl border {{ $order->fecha_revision_dt ? 'bg-indigo-50/50 border-indigo-300' : 'bg-slate-50 border-slate-200 opacity-60' }} relative {{ $order->estado === 'BR REVISION DT' && !auth()->user()->hasRole(['calidad', 'CALIDAD']) ? 'cursor-pointer hover:border-indigo-500 hover:shadow-md transition-all' : '' }}">
                 <div class="flex items-center space-x-2 mb-2">
                     <span class="w-6 h-6 rounded-full {{ $order->fecha_revision_dt ? 'bg-indigo-600 text-white' : 'bg-slate-300' }} text-[11px] font-black flex items-center justify-center">5</span>
-                    <span class="text-xs font-black text-slate-800">REVISIÓN DT</span>
+                    <span class="text-xs font-black text-slate-800">CIERRE PROD. / DT</span>
                 </div>
                 <div class="text-[11px] text-slate-600 space-y-0.5">
                     <div>Dictamen: <strong class="{{ $order->estado_br_dt === 'CERRADO' ? 'text-emerald-700' : 'text-red-700' }}">{{ $order->estado_br_dt ?? 'Pendiente' }}</strong></div>
+                    <div>Fecha: <strong>{{ $order->fecha_revision_dt ? $order->fecha_revision_dt->format('Y-m-d') : 'Pendiente' }}</strong></div>
                     <div class="text-[10px] text-slate-400">DT: {{ $order->dtUser->name ?? '---' }}</div>
                 </div>
             </div>
@@ -263,11 +264,12 @@
                  class="p-4 rounded-2xl border {{ $order->estado_br_calidad ? 'bg-emerald-50/50 border-emerald-300' : 'bg-slate-50 border-slate-200 opacity-60' }} relative {{ $order->estado === 'BR REVISION CALIDAD' ? 'cursor-pointer hover:border-cyan-500 hover:shadow-md transition-all' : '' }}">
                 <div class="flex items-center space-x-2 mb-2">
                     <span class="w-6 h-6 rounded-full {{ $order->estado_br_calidad ? 'bg-emerald-600 text-white' : 'bg-slate-300' }} text-[11px] font-black flex items-center justify-center">6</span>
-                    <span class="text-xs font-black text-slate-800">CALIDAD (QA)</span>
+                    <span class="text-xs font-black text-slate-800">CIERRE CALIDAD</span>
                 </div>
                 <div class="text-[11px] text-slate-600 space-y-0.5">
                     <div>Dictamen: <strong class="{{ $order->estado_br_calidad === 'CERRADO' ? 'text-emerald-700' : 'text-red-700' }}">{{ $order->estado_br_calidad ?? 'Pendiente' }}</strong></div>
-                    <div>Liberado: <strong>{{ $order->liberar_br ? 'SÍ (' . ($order->fecha_liberacion_br ? $order->fecha_liberacion_br->format('Y-m-d') : '') . ')' : 'NO' }}</strong></div>
+                    <div>Fecha: <strong>{{ $order->fecha_liberacion_br ? $order->fecha_liberacion_br->format('Y-m-d') : 'Pendiente' }}</strong></div>
+                    <div>Liberado: <strong>{{ $order->liberar_br ? 'SÍ' : 'NO' }}</strong></div>
                 </div>
             </div>
         </div>
@@ -380,11 +382,15 @@
             <form action="{{ route('maquila.revision_dt', $order->id, false) }}" method="POST" class="space-y-4">
                 @csrf
                 <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">Decisión DT *</label>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Decisión DT / Producción *</label>
                     <div class="grid grid-cols-2 gap-3">
                         <label class="p-2.5 rounded-xl border border-slate-300 flex items-center space-x-2 text-xs font-bold cursor-pointer hover:border-emerald-500"><input type="radio" name="estado_br_dt" value="CERRADO" checked> Cerrar BR</label>
                         <label class="p-2.5 rounded-xl border border-slate-300 flex items-center space-x-2 text-xs font-bold cursor-pointer hover:border-red-500"><input type="radio" name="estado_br_dt" value="ABIERTO"> Dejar Abierto</label>
                     </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Fecha de Cierre por Producción *</label>
+                    <input type="date" name="fecha_revision_dt" required value="{{ $order->fecha_revision_dt ? $order->fecha_revision_dt->format('Y-m-d') : date('Y-m-d') }}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-800 focus:border-indigo-500">
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">Comentario DT *</label>
@@ -416,6 +422,10 @@
                 <div class="grid grid-cols-2 gap-3">
                     <label class="p-2.5 rounded-xl border border-slate-300 flex items-center space-x-2 text-xs font-bold cursor-pointer hover:border-emerald-500"><input type="radio" name="estado_br_calidad" value="CERRADO" checked> Cerrar BR</label>
                     <label class="p-2.5 rounded-xl border border-slate-300 flex items-center space-x-2 text-xs font-bold cursor-pointer hover:border-red-500"><input type="radio" name="estado_br_calidad" value="ABIERTO"> Dejar Abierto</label>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Fecha de Cierre por Calidad *</label>
+                    <input type="date" name="fecha_liberacion_br" required value="{{ $order->fecha_liberacion_br ? $order->fecha_liberacion_br->format('Y-m-d') : date('Y-m-d') }}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-800 focus:border-cyan-500">
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">Observaciones Calidad</label>
